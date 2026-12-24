@@ -67,7 +67,11 @@ function testInSheets() {
   is('collected', dash('F12'), 2500); is('collected this month', dash('B12'), 2500); is('still to collect', project()['Still to Collect'], 600);
   rows('invoices').filter(function (i) { return mine(i) && i.Type === 'Recurring'; }).forEach(function (i) { CACHE = {}; recordPayment({ invoice: i['Invoice Number'], amount: 100, date: today(), method: 'Zelle' }); });
   is('everything collected', dash('F12'), 3100); is('nothing left', project()['Still to Collect'], 0); is('contracted', dash('D15'), 3100);
-  refreshDashboard();
+  var t = Date.now(); CACHE = {};
+  submitForm('client', { business: 'Long Co', email: 'l@long.example', service: rows('prices')[1].Service, once: '1000', monthly: '100', months: '36', monthlyStart: iso(today()) }, Utilities.getUuid());
+  out.push('36-month agreement ' + Math.round((Date.now() - t) / 100) / 10 + 's');
+  edit('services', one('services', function (s) { return s.Business === 'Long Co'; })._row, 'Monthly Price', 150);
+  CACHE = {}; is('36 invoices repriced', rows('invoices').filter(function (i) { return i.Business === 'Long Co' && i['Invoice Amount'] === 150; }).length, 36);
 
   var errors = [];
   book().getSheets().forEach(function (s) { if (/^Original /.test(s.getName()) || !s.getLastRow()) return; s.getDataRange().getDisplayValues().forEach(function (r, i) { r.forEach(function (v, j) { if (/^#(REF|N\/A|VALUE|NAME|DIV|ERROR|NUM)/.test(v)) errors.push(s.getName() + ' ' + columnLetter(j + 1) + (i + 1) + ' ' + v); }); }); });

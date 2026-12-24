@@ -62,35 +62,54 @@ function fillFormulas(key, row) {
   changed(key);
 }
 
-function append(key, record) {
+function append(key, record) { return appendAll(key, [record])[0]; }
+
+// One write for all the rows: Google stops an edit's script after 30 seconds.
+function appendAll(key, records) {
+  if (!records.length) return records;
   var schema = SCHEMA[key], sheet = sheetFor(key), existing = rows(key);
-  var row = existing.length ? existing[existing.length - 1]._row + 1 : 2;
-  if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 200);
-  if (schema.prefix && !record[schema.id]) record[schema.id] = newId(schema.prefix);
-  sheet.getRange(row, 1, 1, schema.cols.length).setValues([schema.cols.map(function (c) {
-    var v = record[c.h];
-    return v === undefined || v === null ? '' : safe(v);
-  })]);
-  fillFormulas(key, row);
+  var first = existing.length ? existing[existing.length - 1]._row + 1 : 2, last = first + records.length - 1;
+  if (last > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), Math.max(200, last - sheet.getMaxRows()));
+  sheet.getRange(first, 1, records.length, schema.cols.length).setValues(records.map(function (record, i) {
+    if (schema.prefix && !record[schema.id]) record[schema.id] = newId(schema.prefix);
+    record._row = first + i;
+    return schema.cols.map(function (c) {
+      if (c.f) return expand(c.f, key, record._row);
+      var v = record[c.h];
+      return v === undefined || v === null ? '' : safe(v);
+    });
+  }));
   changed(key);
-  record._row = row;
-  return record;
+  return records;
 }
 
 function update(key, id, patch) {
-  var record = find(key, id);
+  var record = updateAll(key, [[id, patch]])[0];
   if (!record) throw new Error('That record could not be found on ' + SCHEMA[key].tab + '.');
-  var sheet = sheetFor(key);
-  Object.keys(patch).forEach(function (h) {
-    if (record[h] !== patch[h]) sheet.getRange(record._row, colIndex(key, h)).setValue(patch[h] === null ? '' : safe(patch[h]));
-    record[h] = patch[h];
-  });
-  changed(key);
   return record;
 }
 
-function logChange(record, id, field, from, to) {
-  append('log', { When: new Date(), Who: who(), Record: record, 'Record ID': id, Field: field, From: String(from == null ? '' : from), To: String(to == null ? '' : to), 'Log ID': newId('A') });
+// changes: [[id, { Header: value }], ...]
+function updateAll(key, changes) {
+  var sheet = sheetFor(key), byId = {}, wrote = false;
+  rows(key).forEach(function (r) { byId[r[SCHEMA[key].id]] = r; });
+  var out = changes.map(function (c) {
+    var record = byId[c[0]], patch = c[1];
+    if (record) Object.keys(patch).forEach(function (h) {
+      if (record[h] === patch[h] || (record[h] instanceof Date && patch[h] instanceof Date && +record[h] === +patch[h])) return;
+      sheet.getRange(record._row, colIndex(key, h)).setValue(patch[h] === null ? '' : safe(patch[h]));
+      record[h] = patch[h];
+      wrote = true;
+    });
+    return record;
+  });
+  if (wrote) changed(key);
+  return out;
+}
+
+function logChange(record, id, field, from, to) { append('log', logEntry(record, id, field, from, to)); }
+function logEntry(record, id, field, from, to) {
+  return { When: new Date(), Who: who(), Record: record, 'Record ID': id, Field: field, From: String(from == null ? '' : from), To: String(to == null ? '' : to), 'Log ID': newId('A') };
 }
 function flag(id, message) {
   if (!find('review', id)) append('review', { 'What to Check': message, Found: new Date(), Done: false, 'Review ID': id });

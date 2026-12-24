@@ -21,7 +21,7 @@ function stageInfo(stage) {
   return i < 0 ? null : { step: stage === 'Lost' || stage === 'On Hold' ? 0 : i + 1, action: STAGES[i][1], owner: STAGES[i][2] };
 }
 function isSuggested(action) {
-  return !action || STAGES.some(function (s) { return s[1] === action; }) || PROJECT_STATUS.some(function (s) { return s[2] === action; });
+  return !action || /^Reschedule the canceled/.test(action) || STAGES.some(function (s) { return s[1] === action; }) || PROJECT_STATUS.some(function (s) { return s[2] === action; });
 }
 
 // ---------- Questionnaires ----------

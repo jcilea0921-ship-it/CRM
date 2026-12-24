@@ -52,7 +52,7 @@ export function createWorld() {
         getLastRow: () => { for (let r = s.cells.length; r > 0; r--) if (s.cells[r - 1].some((v) => v !== "" && v !== undefined) || [...s.formulas.keys()].some((k) => k.startsWith(`${r},`))) return r; return 0; },
         getLastColumn: () => Math.max(0, ...s.cells.map((r) => r.length), ...[...s.formulas.keys()].map((k) => Number(k.split(",")[1]))),
         getMaxRows: () => s.maxRows, getMaxColumns: () => s.maxCols,
-        insertRowsAfter: (_, n) => { s.maxRows += n; }, insertColumnsAfter: (_, n) => { s.maxCols += n; }, deleteColumns: (_, n) => { s.maxCols -= n; },
+        insertRowsAfter: (_, n) => { s.maxRows += n; }, insertColumnsAfter: (_, n) => { s.maxCols += n; }, deleteColumns: (_, n) => { s.maxCols -= n; }, deleteRows: (_, n) => { s.maxRows -= n; },
         getRange: (...a) => range(s, ...a), getCharts: () => s.charts, insertChart: (c) => s.charts.push(c), removeChart: (c) => { s.charts = s.charts.filter((x) => x !== c); },
         newChart: () => { const b = chain({ build: () => ({ type: "chart" }) }); return b; },
         hideSheet() { s.hidden = true; return this; }, showSheet() { s.hidden = false; return this; }, isSheetHidden: () => s.hidden,

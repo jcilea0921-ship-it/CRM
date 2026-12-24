@@ -120,6 +120,7 @@ test("the full journey, from questionnaire to final maintenance payment", () => 
   assert.equal(project()["One-Time Price"], 2500, "the agreed price is not replaced by the standard price");
   w.edit("Clients & Services", project()._row, "Months", 6);
   w.edit("Clients & Services", project()._row, "Monthly Start", new Date(2027, 1, 1));
+  assert.equal(w.rows("invoices").find((i) => i.Type === "One-time").Description, "Implementation", "the invoice names the service");
   assert.equal(project()["Total Contract Value"], 3100);
   assert.equal(w.dash("D15"), 3100);
   assert.equal(w.dash("F12"), 0, "a contract is not collected money");
@@ -219,6 +220,9 @@ test("calendar: canceled, unrelated, uncertain, expired bookmark and outage", ()
   assert.equal(harbor()["Next Meeting"], "");
   assert.equal(w.dash("B47"), "No meetings in the next 7 days.");
 
+  w.edit("Deal Flow", harbor()._row, "Current Stage", "Presentation Completed");
+  assert.equal(harbor()["Next Action"], "Follow up and prepare the proposal", "the reschedule reminder clears once they move on");
+
   w.calendarDown = true;
   w.putEvent({ id: "p2", status: "confirmed", summary: "Follow up", ...when, attendees: guest("sam@harbordental.example") });
   submitQuestionnaire(w, { at: "2026-12-23 14:00:00", business: "During Outage", email: "o@out.example" });
@@ -256,6 +260,7 @@ test("payments: refunds, overpaying, late, deposits, credits, repeated webhooks"
   w.crm.submitForm("client", { business: "Pay Co", email: "p@pay.example", service: "Readiness Assessment", once: "", monthly: "" }, "c1");
   const inv = () => w.one("invoices", (i) => i.Business === "Pay Co");
   assert.equal(inv()["Invoice Amount"], 500, "standard price filled in");
+  assert.equal(w.dash("L12") + inv()["To Send"], 1);
   const pay = (o) => { w.crm.CACHE = {}; return w.crm.recordPayment({ invoice: inv()["Invoice Number"], date: new Date(2026, 11, 23), method: "Stripe", ...o }); };
   w.edit("Invoices", inv()._row, "Sent?", true);
   w.edit("Invoices", inv()._row, "Due Date", new Date(2026, 11, 20));
@@ -280,8 +285,27 @@ test("payments: refunds, overpaying, late, deposits, credits, repeated webhooks"
   pay({ amount: 300, type: "Refund" });
   assert.equal(inv()["Payment Status"], "Refunded");
   assert.equal(w.dash("F12"), 0);
+  w.crm.submitForm("client", { business: "Early Co", service: "Readiness Assessment" }, "c2");
+  const early = () => w.one("invoices", (i) => i.Business === "Early Co");
+  w.crm.CACHE = {};
+  w.crm.recordPayment({ invoice: early()["Invoice Number"], date: new Date(2026, 11, 23), amount: 500 });
+  assert.equal(early()["To Send"], 0, "a paid invoice no longer needs sending");
+  assert.equal(w.one("services", (s) => s.Business === "Early Co")["Payment Status"], "Paid in Full");
   w.edit("Service Prices", 2, "Standard Price", 900);
   assert.equal(inv()["Invoice Amount"], 500, "a new standard price never changes past sales");
+});
+
+test("a long agreement is created and repriced in one go", () => {
+  const w = start();
+  w.crm.submitForm("client", { business: "Long Co", email: "l@long.example", service: "Implementation", once: "1000", monthly: "100", months: "36", monthlyStart: "2027-01-01" }, "l1");
+  const inv = () => w.rows("invoices").filter((i) => i.Business === "Long Co");
+  assert.equal(inv().length, 37);
+  assert.equal(new Set(inv().map((i) => i["Invoice Number"])).size, 37);
+  w.edit("Clients & Services", w.one("services", (s) => s.Business === "Long Co")._row, "Monthly Price", 150);
+  assert.equal(inv().filter((i) => i["Invoice Amount"] === 150).length, 36);
+  assert.equal(inv().length, 37);
+  w.edit("Clients & Services", w.one("services", (s) => s.Business === "Long Co")._row, "Months", 12);
+  assert.equal(inv().filter((i) => i["Invoice Status"] === "Canceled").length, 24);
 });
 
 test("subscriptions, expiry and recurring expenses", () => {

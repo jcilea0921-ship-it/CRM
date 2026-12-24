@@ -159,7 +159,7 @@ var SCHEMA = {
     { h: 'Credits', t: 'money', detail: true, w: 95 },
     { h: 'Refunds', t: 'money', detail: true, w: 95, f: '=SUMIFS({payments.Amount},{payments.Invoice Number},[Invoice Number],{payments.Type},"Refund")' },
     { h: 'Receipt Link', detail: true, w: 140 }, { h: 'Notes', detail: true, w: 240 },
-    { h: 'To Send', t: 'number', detail: true, w: 75, f: '=IF(AND(OR([Invoice Status]="Needs Invoice",[Invoice Status]="Drafted"),OR([Due Date]="",N([Due Date])<=TODAY()+7)),1,0)' },
+    { h: 'To Send', t: 'number', detail: true, w: 75, f: '=IF(AND(OR([Invoice Status]="Needs Invoice",[Invoice Status]="Drafted"),[Remaining Balance]>0,OR([Due Date]="",N([Due Date])<=TODAY()+7)),1,0)' },
     { h: 'Customer ID', detail: true, auto: true, w: 110 }, { h: 'Service ID', detail: true, auto: true, w: 110 },
     { h: 'Deal ID', detail: true, auto: true, w: 110 }, { h: 'Schedule Key', detail: true, auto: true, w: 120 },
     { h: 'Stripe Customer ID', detail: true, auto: true, w: 140 }, { h: 'Stripe Invoice ID', detail: true, auto: true, w: 140 },

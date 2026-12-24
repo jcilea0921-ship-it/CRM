@@ -37,3 +37,9 @@ Nothing is connected to Stripe. When it is, verify the webhook's signature first
 ## What was here before
 
 The old Deal Flow tab lined up with the questionnaire tab by row, so sorting one could mix up customers. Its dashboard also counted a presentation as given once its date had passed. Both are replaced. The original tabs are kept, hidden, as "Original ...".
+
+The sheet's earlier Apps Script must not run beside the new CRM, because it writes to Deal Flow by column position. It is switched off and kept as comments in the live script project.
+
+## Testing in Google Sheets
+
+`tests/in-sheets.gs` runs the main journey inside a real spreadsheet. Make a copy whose name starts with TEST, install and set up the CRM there, paste the file into its script, and run `testInSheets`.

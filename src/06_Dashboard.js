@@ -79,7 +79,8 @@ function drawGrid(sheet, row, grid, count) {
   sheet.getRange(row, 2, 1, 12).setBackground(BRAND.sky).setFontColor(BRAND.dusk).setFontWeight('bold');
   sheet.getRange(row + 1, 2, count, 12).setBackground(BRAND.white).setBorder(null, null, true, null, null, true, BRAND.line, SpreadsheetApp.BorderStyle.SOLID);
 }
-function writeGrid(sheet, row, grid, count, lines, empty) {
+// Google restyles a cell when a date is written to it, so the date format goes on afterwards.
+function writeGrid(sheet, row, grid, count, lines, empty, dateColumn, format) {
   var values = [];
   for (var i = 0; i < count; i++) {
     var out = [], line = lines[i] || [];
@@ -88,11 +89,13 @@ function writeGrid(sheet, row, grid, count, lines, empty) {
   }
   if (!lines.length) values[0][0] = empty;
   sheet.getRange(row + 1, 2, count, 12).setValues(values);
+  sheet.getRange(row + 1, dateColumn, count, 1).setNumberFormat(format).setHorizontalAlignment('left');
 }
 
 function buildDashboard() {
   var ss = book(), sheet = ss.getSheetByName(DASH_TAB) || ss.insertSheet(DASH_TAB, 1);
   if (sheet.getMaxColumns() > D.cols + 1) sheet.deleteColumns(D.cols + 2, sheet.getMaxColumns() - D.cols - 1);
+  if (sheet.getMaxRows() > 110) sheet.deleteRows(111, sheet.getMaxRows() - 110);
   sheet.setHiddenGridlines(true).setTabColor(BRAND.sun);
   sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns()).setBackground(BRAND.paper).setFontFamily(BRAND.body).setFontSize(10).setFontColor(BRAND.ink).setVerticalAlignment('middle');
   sheet.setColumnWidth(1, 24); sheet.setColumnWidths(2, 12, 92); sheet.setColumnWidth(D.cols + 1, 24);
@@ -121,11 +124,9 @@ function buildDashboard() {
   [['Joe', D.joe], ['Jake', D.jake]].forEach(function (p) {
     sheet.getRange(p[1], 2).setValue(p[0] + '’s tasks').setFontWeight('bold').setFontSize(12);
     drawGrid(sheet, p[1] + 1, TASK_GRID, D.list);
-    sheet.getRange(p[1] + 2, 10, D.list, 1).setNumberFormat('mmm d').setHorizontalAlignment('left');
   });
   heading(sheet, D.meetings, 'Next 7 days of meetings');
   drawGrid(sheet, D.meetings + 1, MEETING_GRID, 8);
-  sheet.getRange(D.meetings + 2, 2, 8, 1).setNumberFormat('ddd, mmm d, h:mm am/pm').setHorizontalAlignment('left');
 
   heading(sheet, D.business, 'Business overview');
   drawCards(sheet, D.business + 1, BUSINESS_CARDS, '0');
@@ -170,11 +171,13 @@ function buildCharts(sheet) {
   })));
   sheet.getCharts().forEach(function (c) { sheet.removeChart(c); });
   function chart(type, title, ranges, row, col, format) {
+    var bar = type === Charts.ChartType.BAR;
     var b = sheet.newChart().setChartType(type);
     ranges.forEach(function (a1) { b.addRange(data.getRange(a1)); });
     sheet.insertChart(b.setNumHeaders(1).setPosition(row, col, 0, 0).setOption('title', title).setOption('legend', { position: 'none' }).setOption('colors', [BRAND.indigo])
       .setOption('backgroundColor', BRAND.white).setOption('width', 540).setOption('height', 310).setOption('titleTextStyle', { color: BRAND.ink, fontSize: 14 })
-      .setOption('vAxis', { format: format, minValue: 0 }).build());
+      .setOption(bar ? 'hAxis' : 'vAxis', format === '0' ? { format: format, minValue: 0, maxValue: 4, gridlines: { count: 5 } } : { format: format, minValue: 0 })
+      .setOption('chartArea', { left: bar ? 175 : 65, top: 45, right: 25, bottom: 40 }).build());
   }
   chart(Charts.ChartType.COLUMN, 'Money collected each month', ['A1:A13', 'B1:B13'], D.charts + 1, 2, '$#,##0');
   chart(Charts.ChartType.BAR, 'Deals by stage', ['E1:E17', 'F1:F17'], D.charts + 1, 8, '0');
@@ -191,13 +194,13 @@ function refreshDashboard() {
   function link(key, id) { var r = db[key].filter(function (x) { return x[SCHEMA[key].id] === id; })[0]; return r ? '=HYPERLINK("' + linkTo(key, r._row) + '","Open")' : ''; }
   [['Joe', D.joe], ['Jake', D.jake]].forEach(function (p) {
     var mine = tasks.filter(function (t) { return t.owner === p[0]; });
-    writeGrid(sheet, p[1] + 1, TASK_GRID, D.list, mine.slice(0, D.list).map(function (t) { return [safe(t.business), safe(t.action), t.due || 'No date', t.priority, link(t.tab, t.id)]; }), 'All caught up.');
+    writeGrid(sheet, p[1] + 1, TASK_GRID, D.list, mine.slice(0, D.list).map(function (t) { return [safe(t.business), safe(t.action), t.due || 'No date', t.priority, link(t.tab, t.id)]; }), 'All caught up.', 10, 'mmm d');
     sheet.getRange(p[1], 5).setValue(mine.length > D.list ? 'Showing the first ' + D.list + ' of ' + mine.length : '').setFontColor(BRAND.muted);
   });
   var soon = db.meetings.filter(function (m) { return m.Status === 'Scheduled' && m.End >= now && m.Start < addDays(day, 7); }).sort(function (a, b) { return a.Start - b.Start; });
   writeGrid(sheet, D.meetings + 1, MEETING_GRID, 8, soon.slice(0, 8).map(function (m) {
     return [m.Start, safe(m.Business), m['Meeting Type'], m['Assigned To'], m.Status, /^https:\/\//.test(m['Meeting Link']) ? '=HYPERLINK("' + String(m['Meeting Link']).replace(/"/g, '%22') + '","Join Meeting")' : 'No link'];
-  }), 'No meetings in the next 7 days.');
+  }), 'No meetings in the next 7 days.', 2, 'ddd, mmm d, h:mm am/pm');
 
   function many(n, one, more) { return n === 0 ? 'None' : n + ' ' + (n === 1 ? one : more); }
   var meet = db.meetings.filter(function (m) { return m.Status === 'Scheduled' && +dayOf(m.Start) === +day; }).length;

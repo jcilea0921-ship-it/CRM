@@ -139,45 +139,51 @@ function setProjectStatus(serviceId, status) {
 
 // ---------- Invoices and payments ----------
 
-function nextInvoiceNumber() {
+function lastInvoiceNumber() {
   var start = 'INV-' + today().getFullYear() + '-', top = 0;
   rows('invoices').forEach(function (i) { var n = String(i['Invoice Number']); if (n.indexOf(start) === 0) top = Math.max(top, Number(n.slice(start.length)) || 0); });
-  return start + ('000' + (top + 1)).slice(-Math.max(3, String(top + 1).length));
+  return top;
 }
+function invoiceNumber(n) { return 'INV-' + today().getFullYear() + '-' + ('000' + n).slice(-Math.max(3, String(n).length)); }
+function nextInvoiceNumber() { return invoiceNumber(lastInvoiceNumber() + 1); }
 
-function addInvoice(record) {
-  record['Invoice Number'] = nextInvoiceNumber();
-  record['Invoice Status'] = record['Invoice Status'] || 'Needs Invoice';
-  record['Sent?'] = record['Invoice Status'] === 'Sent';
-  record.Type = record.Type || 'One-time';
-  record = append('invoices', record);
-  logChange(record.Business, record['Invoice Number'], 'Invoice', '', 'Created for ' + money(record['Invoice Amount']));
-  return record;
+function addInvoice(record) { return addInvoices([record])[0]; }
+function addInvoices(records) {
+  var top = lastInvoiceNumber();
+  records.forEach(function (record, i) {
+    record['Invoice Number'] = invoiceNumber(top + 1 + i);
+    record['Invoice Status'] = record['Invoice Status'] || 'Needs Invoice';
+    record['Sent?'] = record['Invoice Status'] === 'Sent';
+    record.Type = record.Type || 'One-time';
+  });
+  appendAll('invoices', records);
+  appendAll('log', records.map(function (r) { return logEntry(r.Business, r['Invoice Number'], 'Invoice', '', 'Created for ' + money(r['Invoice Amount'])); }));
+  return records;
 }
 
 function ensureInvoices(service) {
   var have = {};
-  rows('invoices').forEach(function (i) { if (i['Schedule Key']) have[i['Schedule Key']] = i; });
-  plannedInvoices(service, today()).forEach(function (p) {
-    if (have[p.key]) return;
-    addInvoice({ Business: service.Business, Description: p.description, 'Invoice Amount': p.amount, 'Due Date': p.due || '', Type: p.type, 'Billing Period': p.period,
-      'Customer ID': service['Customer ID'], 'Service ID': service['Service ID'], 'Deal ID': service['Deal ID'], 'Schedule Key': p.key });
-  });
+  rows('invoices').forEach(function (i) { if (i['Schedule Key']) have[i['Schedule Key']] = true; });
+  addInvoices(plannedInvoices(service, today()).filter(function (p) { return !have[p.key]; }).map(function (p) {
+    return { Business: service.Business, Description: p.description, 'Invoice Amount': p.amount, 'Due Date': p.due || '', Type: p.type, 'Billing Period': p.period,
+      'Customer ID': service['Customer ID'], 'Service ID': service['Service ID'], 'Deal ID': service['Deal ID'], 'Schedule Key': p.key };
+  }));
 }
 
 // When an agreed price or schedule changes, invoices that were not sent or paid follow it.
 function refreshUnsent(service) {
-  var plan = {};
+  var plan = {}, changes = [];
   plannedInvoices(service, today()).forEach(function (p) { plan[p.key] = p; });
   rows('invoices').forEach(function (i) {
     if (i['Service ID'] !== service['Service ID'] || !i['Schedule Key'] || i['Invoice Status'] !== 'Needs Invoice' || Number(i['Amount Received']) > 0) return;
     var p = plan[i['Schedule Key']];
     if (p) {
-      var patch = { 'Invoice Amount': p.amount, 'Billing Period': p.period };
+      var patch = { Description: p.description, 'Invoice Amount': p.amount, 'Billing Period': p.period };
       if (p.due) patch['Due Date'] = p.due;
-      update('invoices', i['Invoice Number'], patch);
-    } else if (i.Type === 'Recurring') update('invoices', i['Invoice Number'], { 'Invoice Status': 'Canceled' });
+      changes.push([i['Invoice Number'], patch]);
+    } else if (i.Type === 'Recurring') changes.push([i['Invoice Number'], { 'Invoice Status': 'Canceled' }]);
   });
+  updateAll('invoices', changes);
   ensureInvoices(service);
 }
 
