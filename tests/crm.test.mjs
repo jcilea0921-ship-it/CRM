@@ -59,6 +59,17 @@ test("undo restores the original tabs", () => {
   assert.equal(w.ss.getSheets()[0].getName(), "Questionnaire Leads");
 });
 
+test("if setup fails halfway, the original tabs come back", () => {
+  const w = createWorld();
+  seedOldCrm(w);
+  w.ss.setActiveSheet(w.ss.getSheetByName("Deal Flow"));
+  w.crm.buildDashboard = () => { throw new Error("Google said no"); };
+  w.crm.setupCrm();
+  assert.match(w.alerts.at(-1), /original tabs are back[\s\S]*Google said no/);
+  assert.equal(w.ss.getSheetByName("Deal Flow").getRange(2, 3).getValue(), "Research Phase");
+  assert.equal(w.ss.getSheetByName("Leads"), null, "setup can be run again");
+});
+
 test("setup refuses to run if the website tab is not first", () => {
   assert.throws(() => start((w) => { w.ss.insertSheet("Something Else"); w.ss.insertSheet("Questionnaire Leads"); }), /must be the first tab/);
 });

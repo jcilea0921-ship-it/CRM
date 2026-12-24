@@ -177,7 +177,7 @@ function buildCharts(sheet) {
     sheet.insertChart(b.setNumHeaders(1).setPosition(row, col, 0, 0).setOption('title', title).setOption('legend', { position: 'none' }).setOption('colors', [BRAND.indigo])
       .setOption('backgroundColor', BRAND.white).setOption('width', 540).setOption('height', 310).setOption('titleTextStyle', { color: BRAND.ink, fontSize: 14 })
       .setOption(bar ? 'hAxis' : 'vAxis', format === '0' ? { format: format, minValue: 0, maxValue: 4, gridlines: { count: 5 } } : { format: format, minValue: 0 })
-      .setOption('chartArea', { left: bar ? 175 : 65, top: 45, right: 25, bottom: 40 }).build());
+      .setOption('chartArea', { left: bar ? 175 : 65, top: 45, width: bar ? 335 : 445, height: 215 }).build());
   }
   chart(Charts.ChartType.COLUMN, 'Money collected each month', ['A1:A13', 'B1:B13'], D.charts + 1, 2, '$#,##0');
   chart(Charts.ChartType.BAR, 'Deals by stage', ['E1:E17', 'F1:F17'], D.charts + 1, 8, '0');

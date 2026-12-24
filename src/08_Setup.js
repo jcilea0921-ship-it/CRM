@@ -10,7 +10,13 @@ function setupCrm() {
   var ss = book(), ui = SpreadsheetApp.getUi();
   if (ss.getSheetByName(SCHEMA.leads.tab)) { ui.alert('The CRM is already set up.'); return; }
   if (ui.alert('Set up the new CRM?', 'Your current tabs will be kept, renamed "Original …" and hidden. Nothing is deleted.', ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
-  var result = withLock(buildCrm);
+  var result;
+  try { result = withLock(buildCrm); } catch (err) {
+    // Never leave the spreadsheet half converted.
+    undoSetup();
+    ui.alert('Setup did not finish', 'Your original tabs are back as they were.\n\n' + (err.message || err), ui.ButtonSet.OK);
+    return;
+  }
   refreshDashboard();
   ss.setActiveSheet(ss.getSheetByName(DASH_TAB));
   onOpen();
@@ -42,6 +48,7 @@ function buildCrm() {
 }
 
 function undoSetup() {
+  if (!ORIGINALS.some(function (n) { return book().getSheetByName(originalName(n)); })) return;   // Setup had not changed anything yet.
   var ss = book(), stamp = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'MMM d HH.mm');
   ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
   ss.getSheetByName(RAW_TAB).showSheet();
