@@ -87,6 +87,7 @@ export function createWorld() {
       setValues(v) { if (v.length !== h || v.some((x) => x.length !== w)) throw new Error(`setValues size mismatch on ${s.name}`); v.forEach((row, i) => row.forEach((x, j) => { checkRule(s, c + j, x); s.put(r + i, c + j, x); })); return self; },
       setDataValidation(rule) { s.rules ??= new Map(); for (let j = 0; j < w; j++) s.rules.set(c + j, rule); return self; },
       setValue(v) { checkRule(s, c, v); s.put(r, c, v); return self; }, setFormula(v) { s.put(r, c, v); return self; },
+      setNumberFormats(v) { if (v.length !== h) throw new Error("setNumberFormats size mismatch"); s.formats = v.map((x) => x[0]); return self; },
       setNote(n) { s.notes.set(`${r},${c}`, n); return self; }, getNote: () => s.notes.get(`${r},${c}`) ?? "",
       protect: () => { world.protectedCount++; return chain({}); },
     });
@@ -109,6 +110,7 @@ export function createWorld() {
     const known = {
       "yyyy-MM-dd HH:mm:ss": `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(h)}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,
       "yyyy-MM-dd": `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, "MMM d, yyyy": `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`,
+      "EEE, MMM d": `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}`,
       "h:mm a": `${h % 12 || 12}:${pad(d.getMinutes())} ${h < 12 ? "AM" : "PM"}`,
     };
     return known[f] ?? `${known["MMM d, yyyy"]} ${known["h:mm a"]}`;

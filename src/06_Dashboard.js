@@ -185,6 +185,22 @@ function buildCharts(sheet) {
   chart(Charts.ChartType.LINE, 'Monthly recurring income', ['A1:A13', 'C1:C13'], D.charts + 17, 8, '$#,##0');
 }
 
+// Meeting and presentation dates typed on Deal Flow that have no calendar event that day.
+function typedMeetings(db) {
+  var out = [];
+  db.deals.forEach(function (d) {
+    if (Number(d.Open) === 0) return;
+    [['Meeting', 'Discovery call'], ['Presentation', 'Presentation']].forEach(function (k) {
+      var date = dayOf(d[k[0] + ' Date']);
+      if (!date || db.meetings.some(function (m) { return m['Deal ID'] === d['Deal ID'] && m.Status === 'Scheduled' && +dayOf(m.Start) === +date; })) return;
+      var t = /^\s*(\d{1,2})(?::(\d\d))?\s*([ap])\.?m/i.exec(d[k[0] + ' Time']);
+      var start = t ? new Date(date.getFullYear(), date.getMonth(), date.getDate(), t[1] % 12 + (/p/i.test(t[3]) ? 12 : 0), Number(t[2] || 0)) : date;
+      out.push({ Start: start, End: addDays(date, 1), timed: !!t, Business: d.Business, 'Meeting Type': k[1], 'Assigned To': 'Joe', Status: 'Not on calendar' });
+    });
+  });
+  return out;
+}
+
 function refreshDashboard() {
   var sheet = book().getSheetByName(DASH_TAB);
   if (!sheet) return;
@@ -197,13 +213,21 @@ function refreshDashboard() {
     writeGrid(sheet, p[1] + 1, TASK_GRID, D.list, mine.slice(0, D.list).map(function (t) { return [safe(t.business), safe(t.action), t.due || 'No date', t.priority, link(t.tab, t.id)]; }), 'All caught up.', 10, 'mmm d');
     sheet.getRange(p[1], 5).setValue(mine.length > D.list ? 'Showing the first ' + D.list + ' of ' + mine.length : '').setFontColor(BRAND.muted);
   });
-  var soon = db.meetings.filter(function (m) { return m.Status === 'Scheduled' && m.End >= now && m.Start < addDays(day, 7); }).sort(function (a, b) { return a.Start - b.Start; });
+  // Next Meeting shows a time only when there is one.
+  if (db.deals.length) {
+    var lastDeal = db.deals[db.deals.length - 1]._row, formats = [];
+    for (var r = 2; r <= lastDeal; r++) formats.push(['mmm d, yyyy']);
+    db.deals.forEach(function (d) { var next = d['Next Meeting']; if (next instanceof Date && +next !== +dayOf(next)) formats[d._row - 2] = ['mmm d, yyyy h:mm am/pm']; });
+    sheetFor('deals').getRange(2, colIndex('deals', 'Next Meeting'), formats.length, 1).setNumberFormats(formats);
+  }
+  var planned = db.meetings.filter(function (m) { return m.Status === 'Scheduled'; }).concat(typedMeetings(db));
+  var soon = planned.filter(function (m) { return m.End >= now && m.Start < addDays(day, 7); }).sort(function (a, b) { return a.Start - b.Start; });
   writeGrid(sheet, D.meetings + 1, MEETING_GRID, 8, soon.slice(0, 8).map(function (m) {
-    return [m.Start, safe(m.Business), m['Meeting Type'], m['Assigned To'], m.Status, /^https:\/\//.test(m['Meeting Link']) ? '=HYPERLINK("' + String(m['Meeting Link']).replace(/"/g, '%22') + '","Join Meeting")' : 'No link'];
+    return [m.timed === false ? Utilities.formatDate(m.Start, book().getSpreadsheetTimeZone(), 'EEE, MMM d') + ' (no time set)' : m.Start, safe(m.Business), m['Meeting Type'], m['Assigned To'], m.Status, /^https:\/\//.test(m['Meeting Link']) ? '=HYPERLINK("' + String(m['Meeting Link']).replace(/"/g, '%22') + '","Join Meeting")' : 'No link'];
   }), 'No meetings in the next 7 days.', 2, 'ddd, mmm d, h:mm am/pm');
 
   function many(n, one, more) { return n === 0 ? 'None' : n + ' ' + (n === 1 ? one : more); }
-  var meet = db.meetings.filter(function (m) { return m.Status === 'Scheduled' && +dayOf(m.Start) === +day; }).length;
+  var meet = planned.filter(function (m) { return +dayOf(m.Start) === +day; }).length;
   var follow = tasks.filter(function (t) { return ['leads', 'deals', 'outreach'].indexOf(t.tab) >= 0 && t.rank < 2; }).length;
   var close = db.services.filter(function (s) { return dayOf(s['Delivery Deadline']) && dayGap(day, s['Delivery Deadline']) <= 7 && ['Delivered', 'Completed', 'On Hold', 'Ongoing Support'].indexOf(s['Project Status']) < 0; }).length;
   var owed = db.invoices.reduce(function (sum, i) { return sum + (i['Invoice Status'] === 'Sent' ? Number(i['Remaining Balance']) || 0 : 0); }, 0);
