@@ -125,14 +125,16 @@ function matchEvent(event, db) {
 
 // The invoices a service should have. Each has a key, so running this twice never bills twice.
 function plannedInvoices(service, today) {
-  var plan = [], id = service['Service ID'], name = service['Service Purchased'] || 'Project';
-  if (Number(service['One-Time Price']) > 0) {
+  var plan = [], id = service['Service ID'], name = service['Service Purchased'] || 'Project', byStripe = !!service['Stripe Subscription ID'];
+  if (Number(service['One-Time Price']) > 0 && service['Created From'] !== 'Stripe') {   // Stripe already billed those.
     plan.push({ key: id + '|once', type: 'One-time', period: '', amount: cents(service['One-Time Price']), description: name, due: null });
   }
   var monthly = Number(service['Monthly Price']), start = dayOf(service['Monthly Start']);
   if (!(monthly > 0) || !start) return plan;
+  if (byStripe && !/^(Monthly|Yearly)/.test(service['Stripe Billing'])) return plan;   // Weekly, quarterly: only real invoices.
   var yearly = service.Billing === 'Yearly', step = yearly ? 12 : 1, months = Number(service.Months) || 0;
-  var ends = months ? addMonths(start, months) : dayOf(service['Service End Date']);
+  var ends = months ? addMonths(start, months) : null, stopped = dayOf(service['Service End Date']);
+  if (stopped && (!ends || stopped < ends)) ends = stopped;
   var count = months ? Math.ceil(months / step) : 600;
   for (var n = 0; n < count; n++) {
     var due = addMonths(start, n * step);
@@ -140,12 +142,22 @@ function plannedInvoices(service, today) {
     if (!months) {                                        // Ongoing: only the current and next payment.
       if (due > addDays(today, 31 * step)) break;
       if (due < addDays(today, -31)) continue;
-    }
+    } else if (byStripe && due < addDays(today, -31)) continue;   // Stripe has the real record of the past.
     var span = months ? Math.min(step, months - n * step) : step;
     plan.push({ key: id + '|' + (n + 1), type: 'Recurring', period: months ? (n + 1) + ' of ' + count : 'Payment ' + (n + 1),
       amount: cents(monthly * span), description: name + (yearly ? ' (yearly)' : ' (monthly)'), due: due });
   }
   return plan;
+}
+
+// Which scheduled payment a billing period belongs to, or null if it isn't one of them.
+// The day can differ by a week or two, for example when a client moves from checks to Stripe.
+function periodFor(service, date) {
+  var start = dayOf(service['Monthly Start']), day = dayOf(date), step = service.Billing === 'Yearly' ? 12 : 1, months = Number(service.Months) || 0;
+  if (!start || !day || !/^(Monthly|Yearly)/.test(service['Stripe Billing'])) return null;
+  var n = Math.round(((day.getFullYear() - start.getFullYear()) * 12 + day.getMonth() - start.getMonth() + (day.getDate() - start.getDate()) / 30) / step);
+  if (n < 0 || (months && n * step >= months)) return null;
+  return { key: service['Service ID'] + '|' + (n + 1), due: addMonths(start, n * step), period: months ? (n + 1) + ' of ' + Math.ceil(months / step) : 'Payment ' + (n + 1) };
 }
 
 function checkPayment(invoice, payment) {
@@ -219,7 +231,10 @@ function buildTasks(db, today) {
   db.invoices.forEach(function (i) {
     var amount = Number(i['Remaining Balance']);
     if (Number(i['To Send']) === 1 && amount > 0) add('Joe', i.Business, 'Send invoice ' + i['Invoice Number'] + ' for ' + money(amount), i['Due Date'], 'invoices', i['Invoice Number']);
-    if (i['Invoice Status'] === 'Sent' && amount > 0) {
+    if (i['Payment Problem'] === 'Disputed') { add('Joe', i.Business, 'Answer the dispute on ' + i['Invoice Number'] + ' in Stripe', today, 'invoices', i['Invoice Number'], 'High'); return; }
+    if (i['Payment Problem'] === 'Payment Failed' && amount > 0) { add('Joe', i.Business, 'Payment failed for ' + i['Invoice Number'] + ', ' + money(amount), today, 'invoices', i['Invoice Number'], 'High'); return; }
+    if (i['Payment Problem'] === 'Processing' || i['Invoice Status'] === 'Auto-Charged') return;   // Stripe is collecting it.
+    if (OWED_STATUS.indexOf(i['Invoice Status']) >= 0 && Number(i['To Send']) !== 1 && amount > 0) {
       var gap = dayOf(i['Due Date']) ? dayGap(today, i['Due Date']) : null;
       if (gap === null || gap <= 7) add('Joe', i.Business, 'Collect ' + money(amount) + ' for ' + i['Invoice Number'], i['Due Date'], 'invoices', i['Invoice Number']);
     }
@@ -228,4 +243,31 @@ function buildTasks(db, today) {
   return tasks.sort(function (a, b) {
     return a.rank - b.rank || (a.due || 0) - (b.due || 0) || (b.priority === 'High') - (a.priority === 'High') || (a.business < b.business ? -1 : 1);
   });
+}
+
+// Everything about money that a person should look at, most urgent first.
+function moneyAttention(db, reviews, today) {
+  var items = [];
+  function add(rank, what, i, due) {
+    due = dayOf(due === undefined ? i['Due Date'] : due);
+    items.push({ rank: rank, what: what, business: i.Business || '', number: i['Invoice Number'] || '', amount: i.amount === undefined ? Number(i['Remaining Balance']) || Number(i['Invoice Amount']) || 0 : i.amount,
+      due: due, late: due && dayGap(due, today) > 0 ? dayGap(due, today) : '', tab: i.tab || 'invoices', id: i.id || i['Invoice Number'], stripe: i['Stripe Invoice ID'] || '' });
+  }
+  db.invoices.forEach(function (i) {
+    var owed = Number(i['Owed Now']) || 0, gap = dayOf(i['Due Date']) ? dayGap(today, i['Due Date']) : null;
+    if (i['Payment Problem'] === 'Disputed') return add(0, 'Payment disputed', i);
+    if (i['Payment Problem'] === 'Payment Failed' && owed > 0) return add(1, 'Payment failed', i);
+    if (Number(i['To Send']) === 1) return add(5, 'Invoice to send', i);
+    if (!(owed > 0) || i['Payment Problem'] === 'Processing' || gap === null) return;
+    if (gap < 0) add(2, 'Overdue', i);
+    else if (i['Invoice Status'] !== 'Auto-Charged' && gap <= 3) add(gap ? 4 : 3, gap ? 'Due within 3 days' : 'Due today', i);
+  });
+  reviews.forEach(function (r) {
+    if (r.Done !== true && /^stripe/.test(r['Review ID'])) add(3, 'Needs your answer: ' + r['What to Check'], { tab: 'review', id: r['Review ID'], amount: 0 }, null);
+  });
+  db.services.forEach(function (s) {
+    var next = dayOf(s['Next Stripe Charge']);
+    if (next && dayGap(today, next) >= 0 && dayGap(today, next) <= 7) add(6, 'Renews in Stripe', { Business: s.Business, tab: 'services', id: s['Service ID'], amount: cents(Number(s['Monthly Price']) * (s.Billing === 'Yearly' ? 12 : 1)) }, next);
+  });
+  return items.sort(function (a, b) { return a.rank - b.rank || (a.due || 0) - (b.due || 0); });
 }

@@ -121,6 +121,24 @@ function setStage(dealId, stage, from) {
 function ensureProject(deal) {
   var project = rows('services').filter(function (s) { return s['Deal ID'] === deal['Deal ID']; })[0];
   if (project) return project;
+  // A client who paid through Stripe before the deal was marked won already has a project.
+  var paid = rows('services').filter(function (s) { return deal['Customer ID'] && s['Customer ID'] === deal['Customer ID'] && s['Created From'] === 'Stripe' && !s['Deal ID']; });
+  if (paid.length === 1) {
+    var adopted = paid[0]['Service ID'];
+    updateAll('invoices', rows('invoices').filter(function (i) { return i['Service ID'] === adopted && !i['Deal ID']; }).map(function (i) { return [i['Invoice Number'], { 'Deal ID': deal['Deal ID'] }]; }));
+    var billed = Number(paid[0]['One-Time Price']) || 0, agreed = Number(deal['One-Time Value']) || 0;
+    project = update('services', adopted, { 'Created From': 'Deal and Stripe', 'One-Time Price': Math.max(billed, agreed) || '', 'Monthly Price': paid[0]['Monthly Price'] || deal['Monthly Value'] || '',
+      'Deal ID': deal['Deal ID'], 'Scope of Work': paid[0]['Scope of Work'] || deal['Proposed Solution'] || '', 'Contract Link': paid[0]['Contract Link'] || deal['Contract Link'] || '' });
+    // What Stripe already billed counts toward the agreed price. Only the rest is still to invoice.
+    if (billed) {
+      var rest = Math.max(0, cents(agreed - billed));
+      addInvoice({ Business: deal.Business, Description: (project['Service Purchased'] || 'Project') + ', balance', 'Invoice Amount': rest, 'Invoice Status': rest ? 'Needs Invoice' : 'Canceled', 'Billing Period': 'Balance',
+        'Customer ID': deal['Customer ID'], 'Service ID': adopted, 'Deal ID': deal['Deal ID'], 'Schedule Key': adopted + '|once' });
+      if (rest) flag('stripe-deposit|' + deal['Deal ID'], deal.Business + ' already paid or was billed ' + money(billed) + ' in Stripe before this deal was won. The CRM counted it toward the agreed ' + money(agreed) + ', leaving ' + money(rest) + ' to invoice. Change the project’s One-Time Price if it was for something else.');
+    }
+    ensureInvoices(find('services', adopted));
+    return find('services', adopted);
+  }
   project = append('services', { Business: deal.Business, 'Project Status': 'Not Started', 'Assigned To': 'Jake', 'Start Date': today(),
     'One-Time Price': deal['One-Time Value'] || '', 'Monthly Price': deal['Monthly Value'] || '', Billing: 'Monthly', 'Next Action': PROJECT_STATUS[0][2],
     'Scope of Work': deal['Proposed Solution'] || '', 'Contract Link': deal['Contract Link'] || '', 'Customer ID': deal['Customer ID'], 'Deal ID': deal['Deal ID'] });
@@ -151,7 +169,7 @@ function addInvoice(record) { return addInvoices([record])[0]; }
 function addInvoices(records) {
   var top = lastInvoiceNumber();
   records.forEach(function (record, i) {
-    record['Invoice Number'] = invoiceNumber(top + 1 + i);
+    record['Invoice Number'] = record['Invoice Number'] || invoiceNumber(top + 1 + i);
     record['Invoice Status'] = record['Invoice Status'] || 'Needs Invoice';
     record['Sent?'] = record['Invoice Status'] === 'Sent';
     record.Type = record.Type || 'One-time';
@@ -166,6 +184,7 @@ function ensureInvoices(service) {
   rows('invoices').forEach(function (i) { if (i['Schedule Key']) have[i['Schedule Key']] = true; });
   addInvoices(plannedInvoices(service, today()).filter(function (p) { return !have[p.key]; }).map(function (p) {
     return { Business: service.Business, Description: p.description, 'Invoice Amount': p.amount, 'Due Date': p.due || '', Type: p.type, 'Billing Period': p.period,
+      'Invoice Status': p.type === 'Recurring' && service['Stripe Subscription ID'] ? 'Scheduled' : 'Needs Invoice',
       'Customer ID': service['Customer ID'], 'Service ID': service['Service ID'], 'Deal ID': service['Deal ID'], 'Schedule Key': p.key };
   }));
 }
@@ -175,11 +194,15 @@ function refreshUnsent(service) {
   var plan = {}, changes = [];
   plannedInvoices(service, today()).forEach(function (p) { plan[p.key] = p; });
   rows('invoices').forEach(function (i) {
-    if (i['Service ID'] !== service['Service ID'] || !i['Schedule Key'] || i['Invoice Status'] !== 'Needs Invoice' || Number(i['Amount Received']) > 0) return;
+    if (i['Service ID'] !== service['Service ID'] || !i['Schedule Key'] || ['Needs Invoice', 'Scheduled'].indexOf(i['Invoice Status']) < 0 || i['Stripe Invoice ID'] || Number(i['Amount Received']) > 0) return;
     var p = plan[i['Schedule Key']];
-    if (p) {
+    if (p && i['Billing Period'] === 'Balance') {
+      var already = rows('invoices').reduce(function (n, x) { return n + (x['Service ID'] === i['Service ID'] && x['Stripe Invoice ID'] && x.Type !== 'Recurring' && ['Canceled', 'Void'].indexOf(x['Invoice Status']) < 0 ? Number(x['Invoice Amount']) : 0); }, 0);
+      changes.push([i['Invoice Number'], { 'Invoice Amount': Math.max(0, cents(p.amount - already)) }]);
+    } else if (p) {
       var patch = { Description: p.description, 'Invoice Amount': p.amount, 'Billing Period': p.period };
       if (p.due) patch['Due Date'] = p.due;
+      if (p.type === 'Recurring' && service['Stripe Subscription ID']) patch['Invoice Status'] = 'Scheduled';
       changes.push([i['Invoice Number'], patch]);
     } else if (i.Type === 'Recurring') changes.push([i['Invoice Number'], { 'Invoice Status': 'Canceled' }]);
   });
@@ -195,7 +218,7 @@ function markSent(number, sent) {
   logChange(i.Business, number, 'Invoice', i['Invoice Status'], sent ? 'Sent' : 'Needs Invoice');
 }
 
-// The one place money received is recorded. Typed payments and, later, Stripe both come through here.
+// The one place money received is recorded. Typed payments and Stripe both come through here.
 // externalId makes it safe to deliver the same payment twice: the second one is ignored.
 function recordPayment(p) {
   SpreadsheetApp.flush();
@@ -204,12 +227,13 @@ function recordPayment(p) {
   var invoice = find('invoices', p.invoice);
   if (!invoice) return { ok: false, message: 'Choose an invoice first.' };
   p.type = p.type || 'Payment';
-  var problem = checkPayment(invoice, p);
+  var problem = p.trusted ? '' : checkPayment(invoice, p);      // Stripe's own records of money moved are facts.
   if (problem) return { ok: false, message: problem };
   var service = invoice['Service ID'] ? find('services', invoice['Service ID']) : null, amount = cents(p.amount);
-  append('payments', { 'Invoice Number': p.invoice, Business: invoice.Business, Date: dayOf(p.date), Type: p.type, Amount: amount, 'Net Amount': p.type === 'Refund' ? -amount : amount,
+  append('payments', { 'Invoice Number': p.invoice, Business: invoice.Business, Date: dayOf(p.date), Type: p.type, Amount: amount, 'Net Amount': p.net !== undefined ? cents(p.net) : p.type === 'Refund' ? -amount : amount,
     Method: p.method || 'Other', Notes: p.notes || '', Service: (service && service['Service Purchased']) || invoice.Description || 'Other', 'Customer ID': invoice['Customer ID'],
-    'Service ID': invoice['Service ID'], 'Deal ID': invoice['Deal ID'], 'External ID': p.externalId || '', 'Processing Fee': p.fee || '', Recorded: new Date(), 'Recorded By': who() });
+    'Service ID': invoice['Service ID'], 'Deal ID': invoice['Deal ID'], 'External ID': p.externalId || '', 'Processing Fee': p.fee || '', Recorded: new Date(), 'Recorded By': p.by || who(),
+    'Fee Status': p.feeStatus || '', 'Available On': p.available || '', 'Paid At': p.at || '', 'Stripe Reference': p.reference || '' });
   logChange(invoice.Business, p.invoice, p.type, '', money(amount));
   SpreadsheetApp.flush();
   var after = find('invoices', p.invoice);
@@ -240,6 +264,7 @@ function onEdit(e) {
   if (!e || !e.range) return;
   var key = keyForTab(e.range.getSheet().getName());
   if (['leads', 'deals', 'services', 'invoices', 'outreach', 'expenses', 'customers'].indexOf(key) < 0) return;
+  if (!isUpgraded()) { book().toast('The CRM is being updated. Please make this change again in a few minutes.', 'Metivus CRM', 8); return; }
   try {
     withLock(function () { handleEdit(key, e); });
     refreshDashboard();
@@ -280,7 +305,7 @@ function claimRow(key, row) {
   if (key === 'leads') { fallback('Date Added', today()); fallback('Lead Status', 'New Lead'); fallback('Source', 'Manual Entry'); fallback('Assigned To', 'Joe'); fallback('Next Action', 'Make first contact'); }
   if (key === 'deals') { fallback('Current Stage', STAGE_NAMES[0]); fallback('Priority', 'Normal'); }
   if (key === 'services') { fallback('Project Status', 'Not Started'); fallback('Assigned To', 'Jake'); fallback('Billing', 'Monthly'); }
-  if (key === 'invoices') { fallback('Invoice Status', 'Needs Invoice'); fallback('Type', 'One-time'); if (copies > 1) { set['Schedule Key'] = ''; set['Invoice Status'] = 'Needs Invoice'; set['Sent?'] = false; set['Date Sent'] = ''; } }
+  if (key === 'invoices') { fallback('Invoice Status', 'Needs Invoice'); fallback('Type', 'One-time'); if (copies > 1) { set['Schedule Key'] = ''; set['Invoice Status'] = 'Needs Invoice'; set['Sent?'] = false; set['Date Sent'] = ''; ['Stripe Invoice ID', 'Stripe Subscription ID', 'Payment Problem', 'Invoice Link'].forEach(function (h) { set[h] = ''; }); } }
   if (key === 'outreach') fallback('Status', 'To Contact');
   Object.keys(set).forEach(function (h) { sheet.getRange(row, colIndex(key, h)).setValue(safe(set[h])); record[h] = set[h]; });
   changed(key);
@@ -350,6 +375,10 @@ function fieldEdited(key, id, field, old) {
       var siblings = rows('services').filter(function (s) { return s['Deal ID'] && s['Deal ID'] === r['Deal ID'] && ['Delivered', 'Completed', 'Ongoing Support'].indexOf(s['Project Status']) < 0; });
       if (deal && next && !(next === 'Delivered' && siblings.length) && stageInfo(next).step > stageInfo(deal['Current Stage']).step && deal['Current Stage'] !== 'Lost' && deal['Current Stage'] !== 'On Hold') setStage(deal['Deal ID'], next);
     }
+  }
+  if (key === 'invoices' && r['Stripe Invoice ID'] && (STRIPE_OWNS.indexOf(field) >= 0 || (field === 'Sent?' && value !== true))) {
+    if (reapplyStripe(r['Stripe Invoice ID'])) book().toast('Stripe fills in this part, so it was put back. Change the invoice in Stripe and it will update here.', 'Metivus CRM', 8);
+    return;
   }
   if (key === 'invoices') {
     if (field === 'Sent?') markSent(id, value === true);

@@ -14,6 +14,8 @@ function onOpen() {
     .forEach(function (m) { if (m) menu.addItem(m[0], m[1]); else menu.addSeparator(); });
   menu.addSubMenu(ui.createMenu('Show Leads').addItem('All Leads', 'showAll').addItem('Website Leads', 'showWebsite').addItem('Manual Leads', 'showManual').addItem('New Leads', 'showNew')
     .addItem('Waiting for Response', 'showWaiting').addItem('Follow-Ups Due', 'showDue').addItem('Meetings Scheduled', 'showMeetings').addItem('Inactive Leads', 'showInactive'));
+  menu.addSubMenu(ui.createMenu('Stripe').addItem('Sync Stripe Now', 'stripeSyncNow').addItem('Review Unmatched Invoices', 'stripeReview').addItem('View Stripe Invoice', 'viewStripeInvoice').addItem('Open Stripe Dashboard', 'openStripeDashboard').addSeparator()
+    .addItem('Check Stripe Connection', 'checkStripe').addItem('Reconcile Payments', 'stripeReconcile').addItem('Run Financial Audit', 'stripeAudit').addItem('Import Stripe History', 'importStripeHistory'));
   menu.addSubMenu(ui.createMenu('More').addItem('Money We Owe', 'openExpenses').addItem('Payment History', 'openPayments').addItem('Service Prices', 'openPrices').addItem('Meeting History', 'openMeetings').addItem('Needs Review', 'openReview')
     .addItem('Original Questionnaires', 'openRaw').addItem('Migration Report', 'openReport').addSeparator().addItem('Connect calendar and start automation', 'startAutomation'));
   menu.addToUi();
@@ -145,7 +147,7 @@ function amountOf(text) {
 }
 
 function saveForm(action, f, nonce) {
-  var c = action === 'payment' || action === 'expense' ? null : customerFrom(f);
+  var c = ['payment', 'expense', 'stripeAnswer'].indexOf(action) >= 0 ? null : customerFrom(f);
   if (action === 'lead') {
     if (rows('leads').some(function (l) { return l['Customer ID'] === c['Customer ID']; })) return c.Business + ' is already on the Leads tab, so nothing was added twice.';
     append('leads', { 'Date Added': today(), 'Business Name': c.Business, 'Contact Name': f.contact || '', Source: f.source, 'Lead Status': 'New Lead', 'Assigned To': f.owner, 'Next Action': 'Make first contact', 'Next Follow-Up': fromIso(f.due), Email: f.email || '', Phone: f.phone || '', Notes: f.notes || '', 'Customer ID': c['Customer ID'] });
@@ -178,6 +180,7 @@ function saveForm(action, f, nonce) {
     if (!result.ok) throw new Error(result.message);
     return result.message || 'That payment was already saved.';
   }
+  if (action === 'stripeAnswer') return saveStripeAnswer(f.answer);
   if (action === 'expense') {
     var cost = amountOf(f.amount), paid = f.paid === 'Yes', due = fromIso(f.due);
     append('expenses', { Vendor: f.vendor, Description: f.description || '', Category: f.category, 'Amount Owed': cost, 'Due Date': due, 'Amount Paid': paid ? cost : '', 'Date Paid': paid ? due : '', Repeats: f.repeats });
@@ -230,9 +233,12 @@ function copyLink() {
 function syncAll() {
   var problems = [];
   function attempt(name, work) { try { work(); } catch (err) { problems.push(name + ': ' + (err.message || err)); } }
+  var t0 = Date.now();
   CACHE = {};
+  if (!isUpgraded()) { attempt('Update', function () { withLock(upgradeCrm); }); if (problems.length) { props().setProperty('lastProblems', problems.join('\n')); return problems; } }
   attempt('Questionnaires', function () { withLock(syncLeads); });
   if (props().getProperty('calendarId')) attempt('Calendar', function () { withLock(syncCalendar); });
+  attempt('Stripe', function () { syncStripe(t0); });
   attempt('Billing', function () { withLock(function () { rows('services').forEach(ensureInvoices); repeatExpenses(); }); });
   attempt('Dashboard', refreshDashboard);
   props().setProperty('lastProblems', problems.join('\n'));
@@ -263,6 +269,7 @@ function checkConnections() {
   check('Questionnaires', function () { if (book().getSheets()[0].getName() !== RAW_TAB) throw new Error('"' + RAW_TAB + '" must be the first tab'); return readSubmissions().length + ' received, ' + rows('submissions').length + ' in the CRM'; });
   check('Website', function () { var code = UrlFetchApp.fetch(QUESTIONNAIRE_URL, { muteHttpExceptions: true }).getResponseCode(); if (code !== 200) throw new Error('the questionnaire page answered ' + code); return 'questionnaire page is up'; });
   check('Google Calendar', function () { if (!P.getProperty('calendarId')) throw new Error('not connected. Use More > Connect calendar'); Calendar.Events.list(calendarId(), { maxResults: 1 }); return 'connected to ' + calendarId(); });
+  check('Stripe', function () { var h = stripeHealth(); if (!h.ok) throw new Error(h.text); return 'connected. More under Metivus > Stripe'; });
   check('Automatic updates', function () { if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'syncAll'; })) throw new Error('not running under your account. The person who connected the calendar can check'); return 'every 5 minutes'; });
   if (P.getProperty('lastProblems')) lines.push('\nLast sync reported:\n' + P.getProperty('lastProblems'));
   SpreadsheetApp.getUi().alert('Connections', lines.join('\n'), SpreadsheetApp.getUi().ButtonSet.OK);

@@ -6,6 +6,7 @@ Website questionnaire -> database -> "Questionnaire Leads" tab (hidden, first)
                                           v
          Submission Links -> Customers -> Leads, Deal Flow
 Google Calendar -> Meetings -> Deal Flow
+Stripe -> website backend -> "Stripe Feed" tab (hidden) -> Clients & Services, Invoices, Payment History
 Deal Won -> Clients & Services -> Invoices -> Payment History -> Dashboard
 ```
 
@@ -18,7 +19,8 @@ Deal Won -> Clients & Services -> Invoices -> Payment History -> Dashboard
 | `05_Calendar.js` | Calendar sync and scheduling |
 | `06_Dashboard.js` | Dashboard layout, formulas and charts |
 | `07_Menu.js` | Menu, forms, connection check, 5-minute sync |
-| `08_Setup.js` | Setup, moving old records, before/after report, undo |
+| `08_Setup.js` | Setup, moving old records, before/after report, undo, upgrades |
+| `09_Stripe.js` | Stripe invoices, payments, plans, matching, checks and history |
 
 ## Rules worth keeping
 
@@ -30,9 +32,16 @@ Deal Won -> Clients & Services -> Invoices -> Payment History -> Dashboard
 - **Nothing is sent to a customer** except a calendar invitation, after a preview, when "Yes, send invitations" is chosen.
 - Text from customers can't run as a formula.
 
-## Connecting Stripe later
+## Stripe
 
-Nothing is connected to Stripe. When it is, verify the webhook's signature first, then call `recordPayment` with the Stripe event's ID as `externalId`. A repeated webhook is ignored. Refunds use `type: 'Refund'`.
+The website's backend checks each message from Stripe and writes the latest version of every record to the hidden Stripe Feed tab. `09_Stripe.js` turns that into invoices, payments, clients and monthly plans. No Stripe key is kept in the spreadsheet or in this repository.
+
+- [Set it up](stripe-setup.md)
+- [How updates arrive](stripe-webhooks.md)
+- [How the money adds up](stripe-reconciliation.md)
+- [Fix problems](stripe-troubleshooting.md)
+
+New columns go at the end of a tab and are marked `added` in `01_Schema.js`. `upgradeCrm` adds them to a CRM that is already in use, without moving anything.
 
 ## What was here before
 
@@ -42,4 +51,4 @@ The sheet's earlier Apps Script must not run beside the new CRM, because it writ
 
 ## Testing in Google Sheets
 
-`tests/in-sheets.gs` runs the main journey inside a real spreadsheet. Make a copy whose name starts with TEST, install and set up the CRM there, paste the file into its script, and run `testInSheets`.
+`tests/in-sheets.gs` runs the main journey inside a real spreadsheet. Make a copy whose name starts with TEST, install and set up the CRM there, paste the file into its script, and run `testInSheets`. `tests/stripe-in-sheets.gs` does the same for the update and Stripe: run `testStripeInSheets`.
