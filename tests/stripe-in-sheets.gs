@@ -2,7 +2,7 @@
 // a COPY only. It adds made-up businesses and refuses to run unless the file name starts with TEST.
 function testStripeInSheets() {
   if (!isTestBook()) throw new Error('Only run this on a TEST copy.');
-  var out = [], t0 = Date.now(), now = Math.floor(+today() / 1000) + 43200, DAY = 86400;
+  var out = { push: function (line) { console.log(line); } }, t0 = Date.now(), now = Math.floor(+today() / 1000) + 43200, DAY = 86400;
   function is(name, got, want) { var ok = String(got) === String(want); out.push((ok ? 'ok   ' : 'FAIL ') + name + (ok ? '' : ': got ' + got + ', wanted ' + want)); }
   function dash(a1) { SpreadsheetApp.flush(); return book().getSheetByName(DASH_TAB).getRange(a1).getValue(); }
   function took(name, work) { var t = Date.now(); work(); out.push(name + ' ' + Math.round((Date.now() - t) / 100) / 10 + 's'); }
@@ -68,5 +68,4 @@ function testStripeInSheets() {
   is('formula errors', errors.slice(0, 5).join('; '), '');
   is('questionnaire tab first', book().getSheets()[0].getName(), RAW_TAB);
   out.push('total ' + Math.round((Date.now() - t0) / 1000) + 's');
-  console.log(out.join('\n'));
 }
