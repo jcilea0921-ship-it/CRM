@@ -22,8 +22,9 @@ Click the small **+** above the columns to see more details. Gray notes on the h
 3. **Meeting booked?** If the client's email is on the Google Calendar invite, the CRM finds it within about 5 minutes.
 4. **Meeting done?** Change the stage to **Discovery Meeting Completed**. The CRM never assumes a meeting happened.
 5. **They said yes?** Change the stage to **Deal Won**. The CRM creates the project and the invoices to send.
-6. **Sent an invoice?** Check **Sent?** on Invoices. This records it. It does not email anyone.
-7. **Got paid?** On Invoices, fill in **Add Payment** and **Paid By**. Both clear once the payment is saved.
+6. **Billing in Stripe?** Once Stripe is connected, skip steps 7 and 8. Invoices, monthly payments and refunds fill themselves in.
+7. **Sent an invoice another way?** Check **Sent?** on Invoices. This records it. It does not email anyone.
+8. **Got paid by check, cash or Zelle?** On Invoices, fill in **Add Payment** and **Paid By**. Both clear once the payment is saved.
 
 ## Jake's day
 
@@ -35,7 +36,9 @@ Click the small **+** above the columns to see more details. Gray notes on the h
 
 - **On your phone,** change the dropdowns and boxes as usual. The Metivus menu only works on a computer.
 - **Monthly payments:** fill in Monthly Price, Monthly Start and Months. Leave Months empty if it has no end.
-- **Refunds:** use Metivus > Record Payment and choose Refund.
+- **Tinted cells on Invoices** come from Stripe. Change them in Stripe, not here.
+- **Money that needs attention** on the Dashboard lists failed, overdue and unmatched payments. If it asks which client an invoice is for, choose Metivus > Stripe > Review Unmatched Invoices.
+- **Refunds outside Stripe:** use Metivus > Record Payment and choose Refund.
 - **Bills we owe:** Metivus > Record Expense. See them under More > Money We Owe.
 - **Collected** means money we received. **Might Earn** and **Contracted** are not money in the bank.
 - **Do Not Contact:** choose it on Outreach. The CRM stops suggesting them.

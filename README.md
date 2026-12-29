@@ -4,6 +4,7 @@ The code behind the Metivus CRM: a Google Sheet that collects website questionna
 
 - [How to use it](docs/guide.md), for Joe and Jake
 - [How it works](docs/how-it-works.md), for whoever changes the code
+- [Connecting Stripe](docs/stripe-setup.md)
 
 This repository is public. Never commit customer data, the spreadsheet's ID, or keys.
 
@@ -30,6 +31,8 @@ First time only, reload the spreadsheet and choose:
 2. Metivus > More > Connect calendar and start automation
 
 Do both as the person whose calendar the CRM should follow. Try it on a copy of the spreadsheet first.
+
+To update a CRM already in use, replace the code and choose Metivus > Refresh CRM. New columns are added at the end and nothing is moved.
 
 ## Undo
 
