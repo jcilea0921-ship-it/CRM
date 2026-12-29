@@ -6,7 +6,7 @@
 
 var STRIPE_OWNS = ['Invoice Number', 'Invoice Amount', 'Due Date', 'Credits', 'Invoice Status', 'Invoice Link', 'Payment Problem', 'Stripe Customer ID', 'Stripe Invoice ID', 'Stripe Subscription ID'];
 var STRIPE_BUDGET = 200000;     // Google stops a run after six minutes. The next run carries on.
-var STRIPE_NEW = '(new)';
+var STRIPE_NEW = '(new)', HELD = 'Waiting: from before Stripe was connected', ASKED = 'Needs your answer';
 
 function isTestBook() { return /^TEST/.test(book().getName()); }
 function fromUnix(seconds) { return seconds ? new Date(seconds * 1000) : null; }
@@ -27,8 +27,14 @@ function syncStripe(started) {
   if (!status.at) return 0;                                 // Nothing has connected yet.
   if (!props().getProperty('stripeStart')) props().setProperty('stripeStart', String(+today() / 1000));
   var waiting = stripeRecords().filter(function (r) { return Number(r.Version) > Number(r.Applied || 0) && r.data.id; });
+  // Older history is marked in one go, so it never holds up today's payments.
+  var known = {}, held = [];
+  rows('invoices').forEach(function (i) { known[i['Stripe Invoice ID']] = true; });
+  waiting = waiting.filter(function (r) { if (!isHeld(r.data, known)) return true; if (r.Result !== HELD) held.push([r.Key, { Result: HELD }]); return false; });
+  if (held.length) withLock(function () { CACHE = {}; updateAll('stripe', held); });
+  function asked(r) { return r.Result === ASKED ? 1 : 0; }
   // Plans first: their invoices need to know which client and project they belong to.
-  waiting.sort(function (a, b) { return (b.data.kind === 'subscription') - (a.data.kind === 'subscription') || a.data.created - b.data.created; });
+  waiting.sort(function (a, b) { return asked(a) - asked(b) || (b.data.kind === 'subscription') - (a.data.kind === 'subscription') || a.data.created - b.data.created; });
   var done = 0;
   waiting.forEach(function (r) {
     if (Date.now() - t0 > STRIPE_BUDGET) return;
@@ -47,11 +53,8 @@ function applyStripeRow(key) {
   // Test records can only ever reach a spreadsheet whose name starts with TEST, and real ones can't.
   if (data.livemode === isTestBook()) result = 'Ignored: ' + (data.livemode ? 'real record in a test spreadsheet' : 'test record');
   else if (data.currency !== 'usd') { flag('stripe-currency|' + data.id, 'A Stripe record for ' + stripeName(data) + ' is in ' + String(data.currency).toUpperCase() + '. The CRM only adds up US dollars, so it was left out.'); result = 'Not in US dollars'; }
-  else if (isHeld(data)) {
-    update('stripe', key, { Result: 'Waiting: from before Stripe was connected' });
-    return false;
-  } else result = data.kind === 'subscription' ? applySubscription(data) : applyInvoice(data);
-  if (result === null) return false;                        // Waiting for an answer. It stays in line.
+  else result = data.kind === 'subscription' ? applySubscription(data) : applyInvoice(data);
+  if (result === null) { update('stripe', key, { Result: ASKED }); return false; }   // It stays in line.
   update('stripe', key, { Applied: Number(row.Version), Result: result });
   return true;
 }
@@ -63,11 +66,11 @@ function reapplyStripe(id) {
 }
 
 // Older history changes the totals people already know, so it waits for "Import Stripe History".
-function isHeld(s) {
+function isHeld(s, known) {
   if (props().getProperty('stripeImport') === 'yes') return false;
   var start = Number(props().getProperty('stripeStart') || 0);
   if (s.kind === 'subscription') return !!s.ended && s.ended < start;
-  return s.created < start && !rows('invoices').some(function (i) { return i['Stripe Invoice ID'] === s.id; });
+  return s.created < start && !known[s.id];
 }
 
 // ---------- Which customer? ----------
@@ -102,7 +105,7 @@ function customerForStripe(s) {
   var d = decideCustomer(rows('customers'), s), key = stripeCustomerKey(s);
   if (d.action === 'linked') return d.customer;
   if (d.action === 'match') return linkStripeCustomer(d.customer, key);
-  if (d.action === 'ask') { flag('stripe-customer|' + key, 'Which customer is ' + stripeName(s) + (s.customer.name && s.customer.email ? ' (' + s.customer.email + ')' : '') + ' in Stripe? It wasn’t matched because ' + d.why + '.'); return null; }
+  if (d.action === 'ask') { ask('stripe-customer|' + key, 'Which customer is ' + stripeName(s) + (s.customer.name && s.customer.email ? ' (' + s.customer.email + ')' : '') + ' in Stripe? It wasn’t matched because ' + d.why + '.'); return null; }
   return newStripeCustomer(s);
 }
 function newStripeCustomer(s) {
@@ -120,9 +123,9 @@ function sameMoney(a, b) { return Math.abs(cents(a) - cents(b)) < 0.005; }
 function takenByHand(i) { return Number(i['Amount Received']) > 0; }
 
 // Finds the row this Stripe invoice already has, or the planned row it fulfills. Otherwise it's new.
-function decideInvoice(db, s, customerId) {
+function decideInvoice(db, s, customerId, again) {
   var mine = db.invoices.filter(function (i) { return i['Stripe Invoice ID'] === s.id; })[0];
-  if (mine) return { action: 'update', row: mine };
+  if (mine && !again) return { action: 'update', row: mine };
   if (s.status === 'deleted' || s.status === 'void') return { action: 'skip', why: 'Canceled before it reached the CRM' };
   if (!(s.total > 0)) return { action: 'skip', why: 'Nothing to pay on it' };
   var service = s.subscription && db.services.filter(function (x) { return idList(x['Stripe Subscription ID']).indexOf(s.subscription) >= 0; })[0];
@@ -138,9 +141,9 @@ function decideInvoice(db, s, customerId) {
   var named = s.crm && db.services.filter(function (x) { return x['Customer ID'] === customerId && (x['Service ID'] === s.crm.crm_service_id || (s.crm.crm_deal_id && x['Deal ID'] === s.crm.crm_deal_id)); })[0];
   var same = db.invoices.filter(function (i) { return i['Customer ID'] === customerId && openForStripe(i) && sameMoney(i['Invoice Amount'], dollars(s.total)) && (!named || i['Service ID'] === named['Service ID']); });
   if (s.paid_at && !asNew) {
-    // The same money typed in by hand around the same day is probably this payment.
-    var typed = same.filter(function (i) { return takenByHand(i) && db.payments.some(function (p) { return p['Invoice Number'] === i['Invoice Number'] && p.Date instanceof Date && Math.abs(dayGap(p.Date, unixDay(s.paid_at))) <= 14; }); })[0];
-    if (typed) return { action: 'ask', row: typed };
+    // The same amount typed in by hand may be this payment. Its typed date can be any day.
+    var typed = same.filter(takenByHand)[0];
+    if (typed) return { action: s.payments.length ? 'ask' : 'link', row: typed };   // No Stripe payment: it was only marked paid there.
   }
   var free = same.filter(function (i) { return !takenByHand(i); }), projects = {};
   free.forEach(function (i) { projects[i['Service ID'] || 'none'] = true; });
@@ -174,13 +177,15 @@ function stripeProblem(s) {
 }
 
 function applyInvoice(s) {
+  if (s.status === 'merged') return retireLoosePayment(s);
+  if (s.kind === 'payment' && rows('payments').some(function (p) { return p['Stripe Reference'] === s.id && p['External ID'] !== s.id && /^inpay_/.test(p['External ID']); })) return 'Already recorded on its invoice';
   var customer = customerForStripe(s), cid = customer ? customer['Customer ID'] : '', d = decideInvoice(stripeDb(), s, cid);
   if (d.action === 'skip') return d.why;
   if (d.action === 'ask') {
-    flag('stripe-same|' + s.id, 'Stripe shows ' + money(dollars(s.total)) + ' from ' + stripeName(s) + (s.number ? ' on invoice ' + s.number : '') + '. Is it the same money already recorded by hand on ' + d.row['Invoice Number'] + '?');
+    askSame(s, d.row);
     return null;
   }
-  var row = d.row, items = s.lines.map(function (l) { return l.text + ': ' + (l.amount < 0 ? '-' : '') + money(Math.abs(dollars(l.amount))); }).join('\n');
+  var row = d.row, wasDraft = !row || ['Drafted', 'Scheduled'].indexOf(row['Invoice Status']) >= 0, found = row && cid && !row['Customer ID'], items = s.lines.map(function (l) { return l.text + ': ' + (l.amount < 0 ? '-' : '') + money(Math.abs(dollars(l.amount))); }).join('\n');
   if (!row) {
     row = addInvoice({ 'Invoice Number': (s.kind === 'payment' ? 'PAY-' : 'DRAFT-') + s.id.slice(-8).toUpperCase(), Business: customer ? customer.Business : stripeName(s), Description: itemText(items) || s.description, 'Invoice Amount': dollars(s.total), 'Invoice Status': 'Drafted',
       Type: s.total > s.one_time && s.subscription ? 'Recurring' : 'One-time', 'Schedule Key': d.slot ? d.slot.key : '', 'Billing Period': d.slot ? d.slot.period : s.subscription && s.period_start ? shortDay(unixDay(s.period_start)) + ' to ' + shortDay(unixDay(s.period_end)) : '',
@@ -195,8 +200,6 @@ function applyInvoice(s) {
     logChange(row.Business, s.number, 'Invoice Number', number, s.number);
     number = s.number;
   }
-  if (cid && s.one_time > 0 && d.action !== 'update' && s.status !== 'draft') setupFeeBilled(s, d.service, number);
-
   var collected = s.payments.reduce(function (sum, p) { return sum + p.amount; }, 0) + s.outside, patch = {}, text = itemText(row['Line Items']);
   function fill(h, v) { if (v !== '' && v !== null && v !== undefined) patch[h] = v; }   // Never empties a filled cell.
   if (cid && row['Customer ID'] !== cid) { patch['Customer ID'] = cid; patch.Business = customer.Business; }
@@ -217,11 +220,69 @@ function applyInvoice(s) {
   if (was !== patch['Invoice Status']) logChange(row.Business, number, 'Invoice', was, patch['Invoice Status'] + ' in Stripe');
   if (problemWas !== patch['Payment Problem']) logChange(row.Business, number, 'Payment problem', problemWas, patch['Payment Problem'] || 'Cleared');
 
-  if (cid && collected > 0 && !row['Service ID']) projectForStripe(s, customer, number);
+  if (d.action === 'update' && found) joinPlanned(s, number, decideInvoice(stripeDb(), s, cid, true));
+  if (cid && collected > 0 && !find('invoices', number)['Service ID']) projectForStripe(s, customer, number);
+  var service = find('invoices', number)['Service ID'];
+  if (service && s.status !== 'draft' && (wasDraft || found)) setupFeeBilled(s, find('services', service), number);
   recordStripeMoney(s, number);
-  refreshStripeProject(find('invoices', number)['Service ID']);
-  settled('stripe-same|' + s.id);
+  refreshStripeProject(service);
+  if (d.action !== 'update') settled('stripe-same|' + s.id);
   return customer ? 'Up to date' : 'Saved, but not matched to a customer yet';
+}
+
+function askSame(s, row) { ask('stripe-same|' + s.id, 'Stripe shows ' + money(dollars(s.total)) + ' from ' + stripeName(s) + (s.number ? ' on invoice ' + s.number : '') + '. Is it the same money already recorded by hand on ' + row['Invoice Number'] + '?'); }
+
+// An invoice saved before its client or plan was known takes the place of the row planned for it.
+function joinPlanned(s, number, d) {
+  var plan = d.row;
+  if (d.action === 'ask') { askSame(s, plan); return; }
+  if (d.action === 'link') {
+    update('invoices', number, { 'Schedule Key': plan['Schedule Key'], 'Billing Period': plan['Billing Period'], Type: plan.Type, 'Service ID': plan['Service ID'], 'Deal ID': plan['Deal ID'] });
+    replaced(plan, number);
+  } else if (d.action === 'new' && d.service) {
+    update('invoices', number, { 'Service ID': d.service['Service ID'], 'Deal ID': d.service['Deal ID'] });
+    if (d.slot) update('invoices', number, { 'Schedule Key': d.slot.key, 'Billing Period': d.slot.period, Type: 'Recurring' });
+  }
+  if (d.unclear) ask('stripe-project|' + s.id, 'Which project is ' + stripeName(s) + '’s Stripe invoice for ' + money(dollars(s.total)) + ' for? This client has more than one.');
+}
+function replaced(plan, number) {
+  update('invoices', plan['Invoice Number'], { 'Invoice Status': 'Canceled', 'Schedule Key': '', Notes: (plan.Notes ? plan.Notes + '\n' : '') + 'Billed on ' + number });
+  logChange(plan.Business, plan['Invoice Number'], 'Invoice', plan['Invoice Status'], 'Replaced by ' + number);
+}
+
+// Stripe sometimes reports money on its own first, then on an invoice. It moves; it isn't added again.
+function moveLoosePayment(s, number, p) {
+  var loose = /^pi_/.test(p.reference) && rows('payments').filter(function (h) { return h['External ID'] === p.reference; })[0];
+  if (!loose || loose['Invoice Number'] === number) return false;
+  if (!sameMoney(loose.Amount, dollars(p.amount))) {
+    ask('stripe-shared|' + p.id, 'One Stripe payment of ' + money(loose.Amount) + ' from ' + loose.Business + ' covers several invoices. It is recorded on ' + loose['Invoice Number'] + ', and ' + money(dollars(p.amount)) + ' of it belongs to ' + number + '.');
+    return true;
+  }
+  var from = loose['Invoice Number'], old = find('invoices', from);
+  updateAll('payments', rows('payments').filter(function (h) { return h['Invoice Number'] === from; }).map(function (h) { return [h['Payment ID'], h['Payment ID'] === loose['Payment ID'] ? { 'Invoice Number': number, 'External ID': p.id } : { 'Invoice Number': number }]; }));
+  CACHE = {};
+  if (old) replaced(old, number);
+  return true;
+}
+function retireLoosePayment(s) {
+  var row = rows('invoices').filter(function (i) { return i['Stripe Invoice ID'] === s.id; })[0];
+  if (row && row['Invoice Status'] !== 'Canceled') return null;   // Its invoice hasn't been applied yet. That moves the money.
+  return 'Recorded on its invoice';
+}
+
+function byHandRow(p) { return (p.Type === 'Payment' || p.Type === 'Deposit') && (/\|duplicate$/.test(p['External ID']) || (p['Recorded By'] !== 'Stripe' && !/^(inpay_|pi_|ch_)/.test(p['External ID']))); }
+
+// Someone confirmed that typed payments are the same money as Stripe's. The typed rows stay, and
+// a matching row takes them back out, so Stripe's own dates and fees are the ones that count.
+function offsetTyped(number, s) {
+  var left = s.payments.reduce(function (n, p) { return n + dollars(p.amount); }, 0);
+  rows('payments').filter(function (p) { return p['Invoice Number'] === number && byHandRow(p) && Number(p.Amount) > 0; }).forEach(function (p) {
+    var take = cents(Math.min(left, Number(p.Amount)));
+    if (take <= 0) return;
+    left = cents(left - take);
+    recordPayment({ invoice: number, trusted: true, by: 'Stripe', type: p.Type, amount: -take, date: p.Date, method: p.Method, notes: 'Typed by hand. The same money is recorded from Stripe.', externalId: p['Payment ID'] + '|duplicate' });
+    CACHE = {};
+  });
 }
 
 function recordStripeMoney(s, number) {
@@ -231,7 +292,7 @@ function recordStripeMoney(s, number) {
     var service = invoice['Service ID'] ? find('services', invoice['Service ID']) : null;
     return [p['Payment ID'], { Business: invoice.Business, 'Customer ID': invoice['Customer ID'], 'Service ID': invoice['Service ID'], 'Deal ID': invoice['Deal ID'], Service: (service && service['Service Purchased']) || p.Service }];
   }));
-  var byHand = mine.filter(function (p) { return (p.Type === 'Payment' || p.Type === 'Deposit') && p['Recorded By'] !== 'Stripe' && !/^(inpay_|pi_|ch_)/.test(p['External ID']); }).reduce(function (sum, p) { return sum + Number(p.Amount); }, 0);
+  var byHand = mine.filter(byHandRow).reduce(function (sum, p) { return sum + Number(p.Amount); }, 0);
   function save(p) { p.invoice = number; p.trusted = true; p.by = 'Stripe'; recordPayment(p); CACHE = {}; }
 
   s.payments.forEach(function (p) {
@@ -241,6 +302,7 @@ function recordStripeMoney(s, number) {
       if (sure && known['Fee Status'] !== 'Confirmed') update('payments', known['Payment ID'], { 'Processing Fee': dollars(p.fee), 'Fee Status': 'Confirmed', 'Available On': unixDay(p.available) || '', 'Paid At': known['Paid At'] || fromUnix(p.at), 'Stripe Reference': known['Stripe Reference'] || p.reference || '' });
       return;
     }
+    if (s.kind === 'invoice' && moveLoosePayment(s, number, p)) return;
     if (byHand > 0 && dollars(p.amount) > cents(invoice['Remaining Balance'])) flag('stripe-over|' + p.id, invoice.Business + ' has more recorded on ' + number + ' than was owed: ' + money(byHand) + ' typed in by hand and ' + money(dollars(p.amount)) + ' from Stripe. If they are the same money, record a refund for the one typed by hand.');
     save({ amount: dollars(p.amount), date: fromUnix(p.at), at: fromUnix(p.at), type: invoice.Type === 'Deposit' ? 'Deposit' : 'Payment', method: 'Stripe' + (p.method ? ', ' + p.method.replace(/^us_/, '').replace(/_/g, ' ') : ''),
       externalId: p.id, fee: sure ? dollars(p.fee) : '', feeStatus: sure ? 'Confirmed' : 'Pending', available: unixDay(p.available), reference: p.reference });
@@ -263,18 +325,27 @@ function recordStripeMoney(s, number) {
       save({ type: out ? 'Dispute' : 'Dispute Reversal', method: 'Stripe', amount: Math.abs(dollars(m.amount)), net: dollars(m.amount), fee: m.fee ? dollars(m.fee) : '', date: fromUnix(m.at), at: fromUnix(m.at), notes: out ? 'Held by Stripe while the dispute is open' : 'Returned after the dispute', externalId: m.id, reference: d.id });
     });
   });
+  var refunded = s.refunds.reduce(function (n, r) { return n + (r.status === 'succeeded' ? r.amount : 0); }, 0);
+  if (s.credited_after_payment > refunded) flag('stripe-credit|' + s.id + '|' + s.credited_after_payment, invoice.Business + ' was given a ' + money(dollars(s.credited_after_payment)) + ' credit note on ' + number + ' after paying. ' + money(dollars(s.credited_after_payment - refunded)) + ' of it wasn’t refunded by Stripe. If you paid it back another way, record a refund.');
   if (s.overpaid > 0) flag('stripe-overpaid|' + s.id, invoice.Business + ' paid ' + money(dollars(s.overpaid)) + ' too much on ' + number + '. Stripe kept it as credit for their next invoice.');
 }
 
 // ---------- Clients and projects ----------
 
-// A one-time fee billed together with the first month, or for a different amount than planned.
+// The one-time fee was billed together with the first month, as the balance after a deposit, or
+// for a different amount than planned.
 function setupFeeBilled(s, service, number) {
-  if (!service || service['Created From'] === 'Stripe') return;
-  var planned = rows('invoices').filter(function (i) { return i['Schedule Key'] === service['Service ID'] + '|once' && openForStripe(i) && i['Invoice Status'] === 'Needs Invoice' && !takenByHand(i); })[0];
+  if (!(s.one_time > 0) || !service || service['Created From'] === 'Stripe') return;
+  var planned = rows('invoices').filter(function (i) { return i['Schedule Key'] === service['Service ID'] + '|once' && openForStripe(i) && Number(i['Remaining Balance']) > 0; })[0];
   if (!planned || planned['Invoice Number'] === number) return;
-  if (sameMoney(planned['Invoice Amount'], dollars(s.one_time))) update('invoices', planned['Invoice Number'], { 'Invoice Status': 'Canceled', Notes: (planned.Notes ? planned.Notes + '\n' : '') + 'Billed on ' + number });
-  else flag('stripe-amount|' + s.id, service.Business + ' was invoiced ' + money(dollars(s.one_time)) + ' in Stripe (' + number + '), but the CRM planned ' + money(planned['Invoice Amount']) + ' on ' + planned['Invoice Number'] + '. If that covers it, set ' + planned['Invoice Number'] + ' to Canceled, or change its amount to what is left.');
+  if (sameMoney(planned['Remaining Balance'], dollars(s.one_time))) {
+    if (!takenByHand(planned)) { replaced(planned, number); update('invoices', planned['Invoice Number'], { 'Schedule Key': planned['Schedule Key'] }); return; }
+    // Part was already paid another way: that row keeps what it received, and Stripe has the rest.
+    var kept = cents(planned['Invoice Amount'] - planned['Remaining Balance']);
+    update('invoices', planned['Invoice Number'], { 'Invoice Amount': kept, Notes: (planned.Notes ? planned.Notes + '\n' : '') + money(dollars(s.one_time)) + ' balance billed on ' + number });
+    logChange(planned.Business, planned['Invoice Number'], 'Invoice Amount', planned['Invoice Amount'], kept + ', balance billed on ' + number);
+  }
+  else flag('stripe-amount|' + s.id, service.Business + ' was invoiced ' + money(dollars(s.one_time)) + ' in Stripe (' + number + '), but the CRM planned ' + money(planned['Remaining Balance']) + ' on ' + planned['Invoice Number'] + '. If that covers it, set ' + planned['Invoice Number'] + ' to Canceled, or change its amount to what is left.');
 }
 
 // Someone paid in Stripe who has no project here yet. The project's own status is left to a person.
@@ -333,11 +404,11 @@ function applySubscription(s) {
   var customer = customerForStripe(s);
   if (!customer) return null;
   var d = decideProject(rows('services'), s, customer['Customer ID'], props().getProperty('stripe-new|' + s.id) === '1');
-  if (d.ask) { flag('stripe-project|' + s.id, 'Which project is ' + customer.Business + '’s ' + money(dollars(s.amount)) + ' Stripe subscription for?'); return null; }
+  if (d.ask) { ask('stripe-project|' + s.id, 'Which project is ' + customer.Business + '’s ' + money(dollars(s.amount)) + ' Stripe subscription for?'); return null; }
   var project = d.project || newStripeProject(customer, s.description), id = project['Service ID'], beat = rhythm(s), patch = { 'Stripe Subscription ID': s.id };
   settled('stripe-project|' + s.id);
 
-  var started = rows('invoices').some(function (i) { return i['Service ID'] === id && i.Type === 'Recurring' && i['Stripe Invoice ID']; });
+  var started = rows('invoices').some(function (i) { return i['Service ID'] === id && i.Type === 'Recurring' && i['Schedule Key'] && (i['Stripe Invoice ID'] || takenByHand(i)); });
   if (!s.varies && beat.monthly > 0) patch['Monthly Price'] = beat.monthly;
   if (!started || !project['Monthly Start']) patch['Monthly Start'] = unixDay(s.start);
   patch.Billing = beat.text === 'Yearly' ? 'Yearly' : 'Monthly';
@@ -358,8 +429,19 @@ function applySubscription(s) {
   if (dayOf(project['Monthly Start']) && patch['Monthly Start'] && +dayOf(project['Monthly Start']) !== +patch['Monthly Start']) logChange(customer.Business, id, 'Monthly Start', shortDay(project['Monthly Start']), shortDay(patch['Monthly Start']) + ' in Stripe');
   if (project['Stripe Billing'] !== patch['Stripe Billing']) logChange(customer.Business, id, 'Stripe plan', project['Stripe Billing'], patch['Stripe Billing']);
   update('services', id, patch);
+  claimPeriods(s, id);
   refreshUnsent(find('services', id));
   return 'Up to date';
+}
+
+// Invoices that arrived before their plan did are given the month they belong to.
+function claimPeriods(s, serviceId) {
+  stripeRecords().filter(function (r) { return r.data.subscription === s.id && r.data.total > r.data.one_time; }).sort(function (a, b) { return a.data.created - b.data.created; }).forEach(function (r) {
+    var row = rows('invoices').filter(function (i) { return i['Stripe Invoice ID'] === r.data.id; })[0];
+    if (!row || row['Schedule Key'] || !row['Customer ID'] || ['Canceled', 'Void'].indexOf(row['Invoice Status']) >= 0) return;
+    joinPlanned(r.data, row['Invoice Number'], decideInvoice(stripeDb(), r.data, row['Customer ID'], true));
+    if (r.data.status !== 'draft') setupFeeBilled(r.data, find('services', serviceId), row['Invoice Number']);
+  });
 }
 
 // ---------- Checking the books ----------
@@ -374,7 +456,7 @@ function auditStripe(repair) {
     rows('payments').forEach(function (p) { paid[p['External ID']] = p; });
     stripeRecords().forEach(function (r) {
       var s = r.data, i = invoices[s.id];
-      if (s.kind === 'subscription' || !s.id) return;
+      if (s.kind === 'subscription' || !s.id || s.status === 'merged') return;
       if (/^Waiting/.test(r.Result)) out.held++;
       if (!i || Number(r.Applied) !== Number(r.Version)) return;
       out.invoices++;
@@ -390,14 +472,14 @@ function auditStripe(repair) {
   if (repair && wrong.length) { wrong.forEach(function (w) { applyStripeRow(w.key); }); SpreadsheetApp.flush(); CACHE = {}; wrong = look(); }
   rows('payments').forEach(function (p) {
     var ours = p['Recorded By'] === 'Stripe', got = p.Type === 'Payment' || p.Type === 'Deposit';
-    if (got && ours && !/\|outside\|/.test(p['External ID'])) out.crm = cents(out.crm + Number(p.Amount)); else if (got) out.byHand = cents(out.byHand + Number(p.Amount));
+    if (got && ours && !/\|(outside\||duplicate$)/.test(p['External ID'])) out.crm = cents(out.crm + Number(p.Amount)); else if (got) out.byHand = cents(out.byHand + Number(p.Amount));
     if (p.Type === 'Refund') out.refunds = cents(out.refunds + Number(p.Amount));
     out.fees = cents(out.fees + Number(p['Processing Fee'] || 0));
     if (p['Fee Status'] === 'Pending') out.pending++;
   });
   if (repair) {
     var still = {};
-    wrong.forEach(function (w) { still['stripe-differs|' + w.id] = true; flag('stripe-differs|' + w.id, w.text + '. If it was paid another way, mark it as paid in Stripe too.'); });
+    wrong.forEach(function (w) { still['stripe-differs|' + w.id] = true; ask('stripe-differs|' + w.id, w.text + '. If it was paid another way, mark it as paid in Stripe too.'); });
     rows('review').forEach(function (r) { if (/^stripe-differs\|/.test(r['Review ID']) && !still[r['Review ID']]) settled(r['Review ID']); });
   }
   out.problems = wrong.map(function (w) { return w.text; });
@@ -411,7 +493,7 @@ function previewImport() {
   var customers = rows('customers'), db = stripeDb(), lines = [], sum = { customers: 0, invoices: 0, payments: 0, linked: 0, ask: 0, collected: 0, refunded: 0 }, seen = {};
   stripeRecords().filter(function (r) { return /^Waiting/.test(r.Result); }).sort(function (a, b) { return a.data.created - b.data.created; }).forEach(function (r) {
     var s = r.data;
-    if (s.kind === 'subscription') return;
+    if (s.kind === 'subscription' || s.status === 'merged') return;
     var who = decideCustomer(customers, s), key = stripeCustomerKey(s), plan = decideInvoice(db, s, who.customer ? who.customer['Customer ID'] : ''), what;
     if (plan.action === 'skip') { lines.push([shortDay(unixDay(s.created)), stripeName(s), s.number || '', dollars(s.total), 0, 'Skip', plan.why]); return; }
     if (plan.action === 'ask') { sum.ask++; what = 'Ask you: may already be recorded by hand on ' + plan.row['Invoice Number']; }
@@ -485,7 +567,7 @@ function checkStripe() {
   var lines = [(h.ok ? '✓ ' : '✗ ') + 'Stripe: ' + h.text];
   if (s.at) lines.push('Account: ' + (s.name || 'unknown') + ' (' + s.account + ')' + (s.confirmed ? '' : ', confirmed by the name on its invoices'), 'Mode: ' + (s.mode === 'live' ? 'live, real money' : 'test'),
     '', 'Last message from Stripe: ' + when(s.last_event), 'Last sync: ' + when(s.at), 'Last check for missed updates: ' + when(s.recent), 'Last full reconciliation: ' + when(s.full),
-    '', 'Updates waiting: ' + (s.waiting + all.filter(function (r) { return Number(r.Version) > Number(r.Applied || 0) && !/^Waiting/.test(r.Result); }).length), 'Older records waiting to import: ' + all.filter(function (r) { return /^Waiting/.test(r.Result); }).length,
+    '', 'Updates waiting: ' + (s.waiting + all.filter(function (r) { return Number(r.Version) > Number(r.Applied || 0) && !/^Waiting|^Needs/.test(r.Result); }).length), 'Older records waiting to import: ' + all.filter(function (r) { return /^Waiting/.test(r.Result); }).length,
     'Invoices not matched: ' + open(/^stripe-(customer|same|project)\|/), 'Differences to look at: ' + open(/^stripe-(differs|over|shared|amount)\|/));
   SpreadsheetApp.getUi().alert('Stripe connection', lines.join('\n'), SpreadsheetApp.getUi().ButtonSet.OK);
 }
@@ -551,13 +633,12 @@ function saveStripeAnswer(text) {
     var s = stripeRow(key).data;
     if (choice === 'new') props().setProperty('stripe-new|' + key, '1');
     else {
-      var row = decideInvoice(stripeDb(), s, (decideCustomer(rows('customers'), s).customer || {})['Customer ID']).row, used = {};
-      update('invoices', row['Invoice Number'], { 'Stripe Invoice ID': s.id });
-      // The payment typed by hand stays as it is and takes on Stripe's ID, so it can't be added again.
-      s.payments.forEach(function (p) {
-        var typed = rows('payments').filter(function (h) { return h['Invoice Number'] === row['Invoice Number'] && !used[h['Payment ID']] && h['Recorded By'] !== 'Stripe' && sameMoney(h.Amount, dollars(p.amount)); })[0];
-        if (typed) { used[typed['Payment ID']] = true; update('payments', typed['Payment ID'], { 'External ID': p.id }); }
-      });
+      var mine = rows('invoices').filter(function (i) { return i['Stripe Invoice ID'] === s.id; })[0];
+      var row = decideInvoice(stripeDb(), s, (decideCustomer(rows('customers'), s).customer || {})['Customer ID'], true).row;
+      if (!row) throw new Error('That invoice has changed since. Choose Metivus > Stripe > Sync Stripe Now, then try again.');
+      offsetTyped(row['Invoice Number'], s);
+      if (mine) joinPlanned(s, mine['Invoice Number'], { action: 'link', row: find('invoices', row['Invoice Number']) });
+      else update('invoices', row['Invoice Number'], { 'Stripe Invoice ID': s.id });
     }
     reapplyStripe(key);
   } else {
@@ -567,6 +648,10 @@ function saveStripeAnswer(text) {
     } else if (invoice) {
       var project = choice === 'new' ? newStripeProject(who, invoice.Description) : find('services', choice);
       update('invoices', invoice['Invoice Number'], { 'Service ID': project['Service ID'], 'Deal ID': project['Deal ID'] });
+      // It may be the invoice that was already planned for that project.
+      var plan = rows('invoices').filter(function (i) { return i['Service ID'] === project['Service ID'] && i['Schedule Key'] && openForStripe(i) && !takenByHand(i) && sameMoney(i['Invoice Amount'], invoice['Invoice Amount']); })[0];
+      if (plan && !invoice['Schedule Key']) joinPlanned(record.data, invoice['Invoice Number'], { action: 'link', row: plan });
+      else if (record.data.status !== 'draft') setupFeeBilled(record.data, project, invoice['Invoice Number']);
     }
     reapplyStripe(key);
   }

@@ -114,4 +114,9 @@ function logEntry(record, id, field, from, to) {
 function flag(id, message) {
   if (!find('review', id)) append('review', { 'What to Check': message, Found: new Date(), Done: false, 'Review ID': id });
 }
+// A question that still needs an answer comes back, even if its Done box was checked by mistake.
+function ask(id, message) {
+  var r = find('review', id);
+  if (!r) flag(id, message); else if (r.Done === true) update('review', id, { Done: false, 'What to Check': message });
+}
 function settled(id) { var r = find('review', id); if (r && r.Done !== true) update('review', id, { Done: true }); }

@@ -173,10 +173,12 @@ function upgradeCrm() {
     });
     // Sorting must move whole rows, so the filter has to reach the new columns too.
     var filter = sheet.getFilter();
-    if (filter && filter.getRange().getLastColumn() < n) {
+    if (!schema.hidden && (!filter || filter.getRange().getLastColumn() < n)) {
       var kept = [];
-      for (var i = 1; i <= filter.getRange().getLastColumn(); i++) kept.push(filter.getColumnFilterCriteria(i));
-      filter.remove();
+      if (filter) {
+        for (var i = 1; i <= filter.getRange().getLastColumn(); i++) kept.push(filter.getColumnFilterCriteria(i));
+        filter.remove();
+      }
       filter = sheet.getRange(1, 1, height, n).createFilter();
       kept.forEach(function (rule, i) { if (rule) filter.setColumnFilterCriteria(i + 1, rule); });
     }

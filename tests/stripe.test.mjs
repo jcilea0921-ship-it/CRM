@@ -275,7 +275,8 @@ test("a client with two projects: the invoice is counted and the project is aske
   assert.deepEqual(w.open(), ["stripe-project|in_P"]);
   const second = w.one("services", (s) => s["Service Purchased"] === "Second")["Service ID"];
   w.answer("stripe-project|in_P", second);
-  assert.equal(w.inv("in_P")["Service ID"], second); assert.equal(w.one("payments")["Service ID"], second); assert.deepEqual(w.open(), []);
+  assert.equal(w.inv("in_P")["Service ID"], second); assert.equal(w.one("payments")["Service ID"], second);
+  assert.deepEqual(w.open(), ["stripe-amount|in_P"], "$333 isn't the $900 planned, so it says so");
 });
 
 test("price changes, early cancellation, pauses and missing end dates", () => {
@@ -402,4 +403,144 @@ test("the upgrade stops before touching anything if columns were moved", () => {
   w.ss.getSheetByName("Invoices").raw.put(1, 3, "Something else");
   w.crm.CACHE = {};
   assert.match(plain(w.crm.syncAll()).join(), /Nothing was changed/);
+});
+
+// ---------- Found in review ----------
+
+const active = (w, business = "Oak Co") => w.rows("invoices").filter((i) => i.Business === business && !["Canceled", "Void"].includes(i["Invoice Status"]));
+const other = { ...oak, email: "billing@oak.example" };
+const typed = (w, n, amount, o = {}) => { w.crm.CACHE = {}; const r = w.crm.recordPayment({ invoice: n, amount, date: new Date(2027, 0, 4), method: "Check", ...o }); w.crm.CACHE = {}; assert.equal(r.ok, true, r.message); };
+
+test("a payment seen on its own, then on an invoice, is one payment", () => {
+  for (const together of [false, true]) {
+    const w = start(), money = pay("pi_1", 500, { reference: "pi_1" });
+    const loose = invoice("pi_1", 500, { kind: "payment", auto: true, ...paidBy(money), remaining: 0 }), bill = invoice("in_1", 500, { number: "MET-1", ...paidBy({ ...money, id: "inpay_1" }), remaining: 0 });
+    w.feed(loose);
+    assert.equal(w.dash("F12"), 500);
+    if (together) w.feed({ ...loose, status: "merged", invoice: "in_1" }, bill); else { w.feed(bill); w.feed({ ...loose, status: "merged", invoice: "in_1" }); }
+    w.feed(bill);
+    assert.equal(w.dash("F12"), 500); assert.equal(w.rows("payments").length, 1); assert.equal(w.dash("F18"), 3);
+    assert.equal(w.inv("in_1")["Payment Status"], "Paid in Full"); assert.equal(active(w).length, 1);
+    assert.deepEqual(plain(w.crm.auditStripe(false).problems), []);
+  }
+});
+
+test("'same money' is right however the amounts were split or dated", () => {
+  const cases = [[[1000, 1500], [2500]], [[2500], [1000, 1500]], [[2500], [2500]]];
+  for (const [byHand, stripe] of cases) {
+    const w = start();
+    w.client({ once: "2500" });
+    byHand.forEach((a) => typed(w, w.one("invoices")["Invoice Number"], a));
+    w.props.set("stripeImport", "yes");
+    const payments = stripe.map((a, i) => pay(`inpay_${i}`, a, { at: unix("2026-12-10") }));   // Weeks before it was typed.
+    const s = invoice("in_B", 2500, { number: "MET-1", created: unix("2026-12-01"), status: "paid", payments, paid_at: unix("2026-12-10"), remaining: 0 });
+    w.feed(s);
+    assert.deepEqual(w.open(), ["stripe-same|in_B"]); assert.equal(w.dash("F12"), 2500);
+    w.answer("stripe-same|in_B", "same"); w.feed(s);
+    assert.equal(w.dash("F12"), 2500); assert.equal(w.inv("in_B")["Payment Status"], "Paid in Full"); assert.deepEqual(w.open(), []);
+    assert.equal(w.dash("F18"), 3 * stripe.length, "Stripe's fees are kept");
+    assert.deepEqual(plain(w.crm.auditStripe(false).problems), []);
+  }
+});
+
+test("an invoice matched to its client later takes over the planned row", () => {
+  const w = start();
+  w.client({ once: "2500" });
+  const cid = w.one("services")["Customer ID"];
+  w.edit("Invoices", w.one("invoices")._row, "Sent?", true);
+  w.feed(invoice("in_A", 2500, { number: "MET-1", customer: other, sent: unix("2027-01-04"), ...paidBy(pay("inpay_1", 2500)), remaining: 0 }));
+  w.answer("stripe-customer|cus_oak", cid);
+  assert.equal(active(w).length, 1); assert.equal(w.dash("H12"), 0); assert.equal(w.dash("F12"), 2500);
+  assert.equal(w.one("services")["Still to Collect"], 0);
+
+  const m = start();
+  m.client({ once: "", monthly: "100", months: "6", monthlyStart: "2027-01-04" });
+  m.feed(sub("sub_1", 100, { customer: other, ends: unix("2027-07-04") }), cycle("in_1", 100, "sub_1", "2027-01-04", { number: "MET-1", customer: other, ...paidBy(pay("inpay_1", 100)), remaining: 0 }));
+  m.answer("stripe-customer|cus_oak", m.one("services")["Customer ID"]);
+  assert.equal(active(m).length, 6, "one row per month"); assert.equal(m.inv("in_1")["Billing Period"], "1 of 6"); assert.equal(m.one("services")["Still to Collect"], 500);
+
+  const e = start(), elm = { id: "cus_elm", name: "Elm Works", email: "kim@elm.example", phone: null };
+  e.feed(cycle("in_1", 300, "sub_e", "2027-01-04", { customer: elm, number: "MET-9", ...paidBy(pay("inpay_e", 300)), remaining: 0 }));
+  e.feed(sub("sub_e", 300, { customer: elm }));
+  assert.equal(e.inv("in_1")["Billing Period"], "Payment 1"); assert.equal(active(e, "Elm Works").filter((i) => i["Billing Period"] === "Payment 1").length, 1);
+
+  // Matched to a client who had typed the same money in by hand.
+  const h = start();
+  h.client({ once: "2500" });
+  typed(h, h.one("invoices")["Invoice Number"], 2500);
+  h.feed(invoice("in_A", 2500, { number: "MET-1", customer: other, ...paidBy(pay("inpay_1", 2500)), remaining: 0 }));
+  h.answer("stripe-customer|cus_oak", h.one("services")["Customer ID"]);
+  assert.deepEqual(h.open(), ["stripe-same|in_A"]);
+  h.answer("stripe-same|in_A", "same");
+  assert.equal(h.dash("F12"), 2500); assert.equal(active(h).length, 1); assert.deepEqual(h.open(), []);
+});
+
+test("a setup fee is planned once, whether Stripe shows a draft first or a deposit came by check", () => {
+  const w = start(), f = { one_time: 100000 };
+  w.client({ once: "1000", monthly: "300", months: "3", monthlyStart: "2027-01-04" });
+  w.feed(sub("sub_1", 300, { ends: unix("2027-04-04") }), cycle("in_1", 1300, "sub_1", "2027-01-04", { ...f, status: "draft" }));
+  w.feed(cycle("in_1", 1300, "sub_1", "2027-01-04", { ...f, number: "MET-1", ...paidBy(pay("inpay_1", 1300)), remaining: 0 }));
+  assert.equal(active(w).length, 3); assert.equal(w.rows("invoices").reduce((n, i) => n + i["To Send"], 0), 0); assert.equal(w.one("services")["Still to Collect"], 600);
+
+  const d = start();
+  d.client({ once: "2500" });
+  d.edit("Invoices", d.one("invoices")._row, "Sent?", true);
+  typed(d, d.one("invoices")["Invoice Number"], 1000, { type: "Deposit" });
+  const s = invoice("in_B", 1500, { number: "MET-1", sent: unix("2027-01-04"), ...paidBy(pay("inpay_1", 1500)), remaining: 0 });
+  d.feed(s); d.feed(s);
+  assert.equal(d.dash("F12"), 2500); assert.equal(d.dash("H12"), 0, "nothing is owed");
+  assert.equal(active(d).reduce((n, i) => n + i["Invoice Amount"], 0), 2500); assert.deepEqual(d.open(), []);
+});
+
+test("winning a deal after a Stripe deposit keeps the whole agreement", () => {
+  const w = start();
+  w.crm.submitForm("lead", { business: "Oak Co", email: "ann@oak.example", source: "Referral", owner: "Joe" }, "a");
+  w.crm.submitForm("deal", { customer: w.one("customers", (x) => x.Business === "Oak Co")["Customer ID"], stage: "Proposal Sent", once: "2500", monthly: "100" }, "b");
+  w.feed(invoice("in_D", 1000, { number: "MET-1", ...paidBy(pay("inpay_1", 1000)), remaining: 0 }));
+  w.edit("Deal Flow", w.one("deals", (x) => x.Business === "Oak Co")._row, "Current Stage", "Deal Won");
+  const s = w.one("services", (x) => x.Business === "Oak Co");
+  assert.equal(s["One-Time Price"], 2500); assert.equal(s["Monthly Price"], 100); assert.equal(s["Still to Collect"], 1500);
+  assert.deepEqual(plain(active(w).map((i) => i["Invoice Amount"])), [1000, 1500]);
+  assert.deepEqual(w.open(), ["stripe-deposit|" + s["Deal ID"]]);
+  w.edit("Clients & Services", s._row, "One-Time Price", 3000);
+  assert.deepEqual(plain(active(w).map((i) => i["Invoice Amount"])), [1000, 2000]);
+  w.feed(invoice("in_E", 2000, { number: "MET-2", ...paidBy(pay("inpay_2", 2000)), remaining: 0 }));
+  assert.equal(active(w).length, 2); assert.equal(w.one("services", (x) => x.Business === "Oak Co")["Still to Collect"], 0);
+});
+
+test("older history and unanswered questions never hold up new payments", () => {
+  const w = start();
+  w.client({ once: "", monthly: "100" });
+  w.status(); w.sync();
+  const real = w.crm.applyStripeRow; let calls = 0;
+  w.crm.applyStripeRow = (k) => { calls++; mock.timers.setTime(Date.now() + 60000); return real(k); };   // Pretend Google is very slow.
+  const sheet = w.ss.getSheetByName("Stripe Feed").raw, old = Array.from({ length: 60 }, (_, i) => invoice(`in_old${i}`, 10, { created: unix("2026-06-01") + i }));
+  old.concat(sub("sub_q", 100, { customer: other })).forEach((s, i) => [`${s.kind}:${s.id}`, 1, JSON.stringify(s), "x"].forEach((v, j) => sheet.put(4 + i, j + 1, v)));
+  w.sync(); w.sync();
+  assert.equal(calls, 2, "only the question was tried");
+  w.feed(invoice("in_new", 500, { number: "MET-1", customer: { ...oak, id: "cus_2", name: "Two", email: "t@two.example" }, ...paidBy(pay("inpay_n", 500)), remaining: 0 }));
+  assert.equal(w.dash("F12"), 500);
+});
+
+test("checking Done by mistake doesn't lose the question", () => {
+  const w = start();
+  w.client({ once: "", monthly: "100" });
+  w.feed(sub("sub_1", 100, { customer: other }));
+  w.crm.settled("stripe-customer|cus_oak"); w.sync();
+  assert.deepEqual(w.open(), ["stripe-customer|cus_oak"]);
+});
+
+test("three months by check, then Stripe takes over", () => {
+  const w = start();
+  w.client({ once: "", monthly: "100", months: "6", monthlyStart: "2027-01-04" });
+  for (const n of [1, 2, 3]) { at(`2027-0${n}-04T12:00:00-05:00`); w.crm.CACHE = {}; typed(w, w.one("invoices", (i) => i["Schedule Key"].endsWith("|" + n))["Invoice Number"], 100); }
+  at("2027-04-04T12:00:00-04:00");
+  w.feed(sub("sub_1", 100, { start: unix("2027-04-04"), next: unix("2027-05-04"), ends: unix("2027-07-04") }), cycle("in_4", 100, "sub_1", "2027-04-04", { number: "MET-4", ...paidBy(pay("inpay_4", 100, { at: unix("2027-04-04") })), remaining: 0 }));
+  assert.equal(w.inv("in_4")["Billing Period"], "4 of 6"); assert.equal(active(w).length, 6); assert.equal(w.dash("F12"), 400); assert.deepEqual(w.open(), []);
+});
+
+test("a credit given back outside Stripe is pointed out", () => {
+  const w = start();
+  w.feed(invoice("in_1", 2500, { number: "MET-1", credited_after_payment: 50000, ...paidBy(pay("i1", 2500)), remaining: 0 }));
+  assert.deepEqual(w.open(), ["stripe-credit|in_1|50000"]);
 });

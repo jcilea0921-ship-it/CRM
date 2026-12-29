@@ -151,11 +151,12 @@ function plannedInvoices(service, today) {
 }
 
 // Which scheduled payment a billing period belongs to, or null if it isn't one of them.
+// The day can differ by a week or two, for example when a client moves from checks to Stripe.
 function periodFor(service, date) {
   var start = dayOf(service['Monthly Start']), day = dayOf(date), step = service.Billing === 'Yearly' ? 12 : 1, months = Number(service.Months) || 0;
   if (!start || !day || !/^(Monthly|Yearly)/.test(service['Stripe Billing'])) return null;
   var n = Math.round(((day.getFullYear() - start.getFullYear()) * 12 + day.getMonth() - start.getMonth() + (day.getDate() - start.getDate()) / 30) / step);
-  if (n < 0 || (months && n * step >= months) || Math.abs(dayGap(addMonths(start, n * step), day)) > 10) return null;
+  if (n < 0 || (months && n * step >= months)) return null;
   return { key: service['Service ID'] + '|' + (n + 1), due: addMonths(start, n * step), period: months ? (n + 1) + ' of ' + Math.ceil(months / step) : 'Payment ' + (n + 1) };
 }
 

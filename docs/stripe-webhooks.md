@@ -12,7 +12,7 @@ An event only says that something changed. The backend then reads the whole reco
 - **Invoices:** `invoice.created`, `invoice.updated`, `invoice.finalized`, `invoice.sent`, `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`, `invoice.voided`, `invoice.marked_uncollectible`, `invoice.deleted`
 - **Payments:** `invoice_payment.paid`, `payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed`
 - **Refunds and credits:** `refund.created`, `refund.updated`, `refund.failed`, `credit_note.created`, `credit_note.updated`, `credit_note.voided`
-- **Disputes:** `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`
+- **Disputes:** `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`
 - **Monthly plans:** `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`
 
 ## When something goes wrong

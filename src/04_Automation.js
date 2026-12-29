@@ -126,7 +126,18 @@ function ensureProject(deal) {
   if (paid.length === 1) {
     var adopted = paid[0]['Service ID'];
     updateAll('invoices', rows('invoices').filter(function (i) { return i['Service ID'] === adopted && !i['Deal ID']; }).map(function (i) { return [i['Invoice Number'], { 'Deal ID': deal['Deal ID'] }]; }));
-    return update('services', adopted, { 'Deal ID': deal['Deal ID'], 'Scope of Work': paid[0]['Scope of Work'] || deal['Proposed Solution'] || '', 'Contract Link': paid[0]['Contract Link'] || deal['Contract Link'] || '' });
+    var billed = Number(paid[0]['One-Time Price']) || 0, agreed = Number(deal['One-Time Value']) || 0;
+    project = update('services', adopted, { 'Created From': 'Deal and Stripe', 'One-Time Price': Math.max(billed, agreed) || '', 'Monthly Price': paid[0]['Monthly Price'] || deal['Monthly Value'] || '',
+      'Deal ID': deal['Deal ID'], 'Scope of Work': paid[0]['Scope of Work'] || deal['Proposed Solution'] || '', 'Contract Link': paid[0]['Contract Link'] || deal['Contract Link'] || '' });
+    // What Stripe already billed counts toward the agreed price. Only the rest is still to invoice.
+    if (billed) {
+      var rest = Math.max(0, cents(agreed - billed));
+      addInvoice({ Business: deal.Business, Description: (project['Service Purchased'] || 'Project') + ', balance', 'Invoice Amount': rest, 'Invoice Status': rest ? 'Needs Invoice' : 'Canceled', 'Billing Period': 'Balance',
+        'Customer ID': deal['Customer ID'], 'Service ID': adopted, 'Deal ID': deal['Deal ID'], 'Schedule Key': adopted + '|once' });
+      if (rest) flag('stripe-deposit|' + deal['Deal ID'], deal.Business + ' already paid or was billed ' + money(billed) + ' in Stripe before this deal was won. The CRM counted it toward the agreed ' + money(agreed) + ', leaving ' + money(rest) + ' to invoice. Change the project’s One-Time Price if it was for something else.');
+    }
+    ensureInvoices(find('services', adopted));
+    return find('services', adopted);
   }
   project = append('services', { Business: deal.Business, 'Project Status': 'Not Started', 'Assigned To': 'Jake', 'Start Date': today(),
     'One-Time Price': deal['One-Time Value'] || '', 'Monthly Price': deal['Monthly Value'] || '', Billing: 'Monthly', 'Next Action': PROJECT_STATUS[0][2],
@@ -185,7 +196,10 @@ function refreshUnsent(service) {
   rows('invoices').forEach(function (i) {
     if (i['Service ID'] !== service['Service ID'] || !i['Schedule Key'] || ['Needs Invoice', 'Scheduled'].indexOf(i['Invoice Status']) < 0 || i['Stripe Invoice ID'] || Number(i['Amount Received']) > 0) return;
     var p = plan[i['Schedule Key']];
-    if (p) {
+    if (p && i['Billing Period'] === 'Balance') {
+      var already = rows('invoices').reduce(function (n, x) { return n + (x['Service ID'] === i['Service ID'] && x['Stripe Invoice ID'] && x.Type !== 'Recurring' && ['Canceled', 'Void'].indexOf(x['Invoice Status']) < 0 ? Number(x['Invoice Amount']) : 0); }, 0);
+      changes.push([i['Invoice Number'], { 'Invoice Amount': Math.max(0, cents(p.amount - already)) }]);
+    } else if (p) {
       var patch = { Description: p.description, 'Invoice Amount': p.amount, 'Billing Period': p.period };
       if (p.due) patch['Due Date'] = p.due;
       if (p.type === 'Recurring' && service['Stripe Subscription ID']) patch['Invoice Status'] = 'Scheduled';
