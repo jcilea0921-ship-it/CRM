@@ -114,3 +114,4 @@ function logEntry(record, id, field, from, to) {
 function flag(id, message) {
   if (!find('review', id)) append('review', { 'What to Check': message, Found: new Date(), Done: false, 'Review ID': id });
 }
+function settled(id) { var r = find('review', id); if (r && r.Done !== true) update('review', id, { Done: true }); }
