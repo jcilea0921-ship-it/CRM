@@ -161,9 +161,11 @@ function buildDashboard() {
   sheet.getRange(OUT + 2, 2, 1, 12).merge().setFontColor(BRAND.muted);
 
   chipRules(sheet, [[sheet.getRange(D.joe + 2, 11, D.list, 1), sheet.getRange(D.jake + 2, 11, D.list, 1)]], [[['Overdue', 'red'], ['Today', 'orange'], ['High', 'yellow']]]);
-  // The extra money cards fold away under the main ones.
-  for (var r = 14; r <= D.attention; r++) { var off = (r < D.attention ? 1 : 0) - sheet.getRowGroupDepth(r); if (off) sheet.getRange(r, 1, 1, 1).shiftRowGroupDepth(off); }
+  // The extra money cards fold away under the main ones. The attention list always shows, although
+  // rows added by the update start out in the fold above them.
+  for (var r = 14; r < D.tasks; r++) { var off = (r < D.attention ? 1 : 0) - sheet.getRowGroupDepth(r); if (off) sheet.getRange(r, 1, 1, 1).shiftRowGroupDepth(off); }
   sheet.collapseAllRowGroups();
+  sheet.showRows(D.attention, D.tasks - D.attention);
   buildCharts(sheet);
   if (!sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).length) sheet.protect().setDescription('The Dashboard fills itself in').setWarningOnly(true);
 }

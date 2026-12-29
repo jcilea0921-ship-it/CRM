@@ -19,6 +19,10 @@ function testStripeInSheets() {
   is('update ran', first, true); is('values changed by the update', lost.slice(0, 5).join(', '), '');
   is('dashboard moved down', dash('B34'), 'What needs to get done'); is('attention list', dash('B23'), 'Money that needs attention');
 
+  var board = book().getSheetByName(DASH_TAB), hidden = [];
+  for (var h = D.attention; h <= D.tasks; h++) if (board.isRowHiddenByUser(h) || board.getRowGroupDepth(h)) hidden.push(h);
+  is('attention list is in view', hidden.join(','), '');
+
   var version = Date.now(), start = { all: dash('F12'), owed: dash('H12'), mrr: dash('L12'), fees: dash('F18') };
   function feed(s) {
     var sheet = sheetFor('stripe'), key = s.kind + ':' + s.id, all = sheet.getRange(1, 1, Math.max(4, sheet.getLastRow() + 1), 1).getValues(), row = 0;
