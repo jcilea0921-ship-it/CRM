@@ -216,7 +216,7 @@ var SCHEMA = {
     { h: 'Service', w: 230 }, { h: 'Standard Price', t: 'money', w: 130 }, { h: 'Billing', list: ['One-time', 'Monthly', 'Yearly'], w: 110 }] },
   review: { tab: 'Needs Review', id: 'Review ID', need: 'Review ID', hidden: true, cols: [
     { h: 'What to Check', w: 420 }, { h: 'Found', t: 'datetime', w: 170 }, { h: 'Done', t: 'check', w: 70 }, { h: 'Review ID', w: 220 }] },
-  // The website's backend writes columns A to D here. The CRM reads them and fills in the rest.
+  // 10_StripeRead.js writes columns A to D here. 09_Stripe.js reads them and fills in the rest.
   stripe: { tab: 'Stripe Feed', id: 'Key', need: 'Key', hidden: true, locked: true, added: true, cols: [
     { h: 'Key', w: 230 }, { h: 'Version', t: 'number', w: 80 }, { h: 'Snapshot', w: 320 }, { h: 'Updated', w: 160 }, { h: 'Applied', t: 'number', w: 80 }, { h: 'Result', w: 320 }] },
   log: { tab: 'Activity Log', id: 'Log ID', need: 'Log ID', hidden: true, locked: true, cols: [

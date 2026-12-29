@@ -17,7 +17,7 @@ export function createWorld({ src = new URL("../src/", import.meta.url), name = 
   const sheets = [];
   const store = new Map();
   const events = new Map();
-  const world = { hf, sheets, props: store, events, toasts: [], alerts: [], invitations: [], calendarDown: false, protectedCount: 0 };
+  const world = { hf, sheets, props: store, events, toasts: [], alerts: [], invitations: [], secrets: {}, calendarDown: false, protectedCount: 0 };
   let nextId = 1000;
 
   class Sheet {
@@ -151,11 +151,11 @@ export function createWorld({ src = new URL("../src/", import.meta.url), name = 
     SpreadsheetApp: { getActiveSpreadsheet: () => ss, flush() {}, getUi: () => ui, newConditionalFormatRule: () => chain({}), newDataValidation: newRule, newFilterCriteria: () => chain({}),
       ProtectionType: {}, BorderStyle: {}, WrapStrategy: {}, GroupControlTogglePosition: {} },
     Charts: { ChartType: {} }, Calendar,
-    PropertiesService: { getDocumentProperties: () => properties },
-    LockService: { getDocumentLock: () => ({ tryLock: () => !world.locked, releaseLock() {} }) },
+    PropertiesService: { getDocumentProperties: () => properties, getScriptProperties: () => ({ getProperty: (k) => world.secrets[k] ?? null }) },
+    LockService: { getDocumentLock: () => ({ tryLock: () => !world.locked, releaseLock() {} }), getScriptLock: () => ({ tryLock: () => !world.reading, releaseLock() {} }) },
     CacheService: { getDocumentCache: () => ({ get: (k) => cache.get(k) ?? null, put: (k, v) => cache.set(k, v) }) },
     Session: { getActiveUser: () => ({ getEmail: () => "tester@example.com" }), getEffectiveUser: () => ({ getEmail: () => "tester@example.com" }) },
-    Utilities: { getUuid: randomUUID, formatDate }, HtmlService: { createHtmlOutput: (h) => chain({ html: h, setWidth() { return this; }, setHeight() { return this; } }) }, UrlFetchApp: {}, ScriptApp: { getProjectTriggers: () => [] },
+    Utilities: { getUuid: randomUUID, formatDate, sleep() {} }, HtmlService: { createHtmlOutput: (h) => chain({ html: h, setWidth() { return this; }, setHeight() { return this; } }) }, UrlFetchApp: { fetch: (url, o) => world.fetch(url, o) }, ScriptApp: { getProjectTriggers: () => [] },
   };
   vm.createContext(sandbox);
   world.load = (dir) => { for (const f of readdirSync(dir).filter((x) => x.endsWith(".js")).sort()) vm.runInContext(readFileSync(new URL(f, dir), "utf8"), sandbox, { filename: f }); };

@@ -15,7 +15,7 @@ function onOpen() {
   menu.addSubMenu(ui.createMenu('Show Leads').addItem('All Leads', 'showAll').addItem('Website Leads', 'showWebsite').addItem('Manual Leads', 'showManual').addItem('New Leads', 'showNew')
     .addItem('Waiting for Response', 'showWaiting').addItem('Follow-Ups Due', 'showDue').addItem('Meetings Scheduled', 'showMeetings').addItem('Inactive Leads', 'showInactive'));
   menu.addSubMenu(ui.createMenu('Stripe').addItem('Sync Stripe Now', 'stripeSyncNow').addItem('Review Unmatched Invoices', 'stripeReview').addItem('View Stripe Invoice', 'viewStripeInvoice').addItem('Open Stripe Dashboard', 'openStripeDashboard').addSeparator()
-    .addItem('Check Stripe Connection', 'checkStripe').addItem('Reconcile Payments', 'stripeReconcile').addItem('Run Financial Audit', 'stripeAudit').addItem('Import Stripe History', 'importStripeHistory'));
+    .addItem('Connect Stripe', 'connectStripe').addItem('Check Stripe Connection', 'checkStripe').addItem('Reconcile Payments', 'stripeReconcile').addItem('Run Financial Audit', 'stripeAudit').addItem('Import Stripe History', 'importStripeHistory'));
   menu.addSubMenu(ui.createMenu('More').addItem('Money We Owe', 'openExpenses').addItem('Payment History', 'openPayments').addItem('Service Prices', 'openPrices').addItem('Meeting History', 'openMeetings').addItem('Needs Review', 'openReview')
     .addItem('Original Questionnaires', 'openRaw').addItem('Migration Report', 'openReport').addSeparator().addItem('Connect calendar and start automation', 'startAutomation'));
   menu.addToUi();
@@ -238,6 +238,8 @@ function syncAll() {
   if (!isUpgraded()) { attempt('Update', function () { withLock(upgradeCrm); }); if (problems.length) { props().setProperty('lastProblems', problems.join('\n')); return problems; } }
   attempt('Questionnaires', function () { withLock(syncLeads); });
   if (props().getProperty('calendarId')) attempt('Calendar', function () { withLock(syncCalendar); });
+  attempt('Reading Stripe', function () { readStripe(t0); });
+  CACHE = {};
   attempt('Stripe', function () { syncStripe(t0); });
   attempt('Billing', function () { withLock(function () { rows('services').forEach(ensureInvoices); repeatExpenses(); }); });
   attempt('Dashboard', refreshDashboard);

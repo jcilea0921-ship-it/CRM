@@ -6,7 +6,7 @@ Website questionnaire -> database -> "Questionnaire Leads" tab (hidden, first)
                                           v
          Submission Links -> Customers -> Leads, Deal Flow
 Google Calendar -> Meetings -> Deal Flow
-Stripe -> website backend -> "Stripe Feed" tab (hidden) -> Clients & Services, Invoices, Payment History
+Stripe -> "Stripe Feed" tab (hidden) -> Clients & Services, Invoices, Payment History
 Deal Won -> Clients & Services -> Invoices -> Payment History -> Dashboard
 ```
 
@@ -21,6 +21,7 @@ Deal Won -> Clients & Services -> Invoices -> Payment History -> Dashboard
 | `07_Menu.js` | Menu, forms, connection check, 5-minute sync |
 | `08_Setup.js` | Setup, moving old records, before/after report, undo, upgrades |
 | `09_Stripe.js` | Stripe invoices, payments, plans, matching, checks and history |
+| `10_StripeRead.js` | Asks Stripe what changed, using a read-only key |
 
 ## Rules worth keeping
 
@@ -34,10 +35,10 @@ Deal Won -> Clients & Services -> Invoices -> Payment History -> Dashboard
 
 ## Stripe
 
-The website's backend checks each message from Stripe and writes the latest version of every record to the hidden Stripe Feed tab. `09_Stripe.js` turns that into invoices, payments, clients and monthly plans. No Stripe key is kept in the spreadsheet or in this repository.
+Every 5 minutes `10_StripeRead.js` reads what changed in Stripe and writes the latest version of each record to the hidden Stripe Feed tab. `09_Stripe.js` turns that into invoices, payments, clients and monthly plans. The read-only key is in the script's own settings, never in a cell or in this repository.
 
 - [Set it up](stripe-setup.md)
-- [How updates arrive](stripe-webhooks.md)
+- [How updates arrive](stripe-updates.md)
 - [How the money adds up](stripe-reconciliation.md)
 - [Fix problems](stripe-troubleshooting.md)
 

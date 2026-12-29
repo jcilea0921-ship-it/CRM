@@ -32,7 +32,7 @@ In this order: a Stripe customer already linked, a CRM ID in the Stripe record (
 
 ## Checks
 
-- **Every day**, the backend reads everything again, and the CRM compares each invoice with Stripe, repairs what it can and lists the rest in Needs Review.
+- **Every day**, the CRM reads everything in Stripe again, compares each invoice, repairs what it can and lists the rest in Needs Review.
 - **Reconcile Payments** does that now.
 - **Run Financial Audit** compares without changing anything.
 
