@@ -103,9 +103,9 @@ test("the full journey, from questionnaire to final maintenance payment", () => 
   assert.match(meeting.History, /Moved from/);
   assert.equal(deal()["Meeting Date"].getDate(), 29);
   assert.equal(deal()["Meeting Time"], "2:00 PM");
-  assert.equal(w.dash("D47"), "Harbor Dental", "a presentation typed for Dec 28 comes first");
-  assert.equal(w.dash("B48").getDate(), 29);
-  assert.equal(w.dash("D48"), "Test Co");
+  assert.equal(w.dash("D64"), "Harbor Dental", "a presentation typed for Dec 28 comes first");
+  assert.equal(w.dash("B65").getDate(), 29);
+  assert.equal(w.dash("D65"), "Test Co");
 
   at("2026-12-30T09:00:00-05:00");
   w.sync();
@@ -214,17 +214,17 @@ test("a typed date with no calendar event still shows up, without a made-up time
   const w = start();
   const harbor = () => w.one("deals", (d) => d.Business === "Harbor Dental"), format = () => w.ss.getSheetByName("Deal Flow").raw.formats[harbor()._row - 2];
   w.crm.refreshDashboard();
-  assert.equal(w.dash("B47"), "Mon, Dec 28 (no time set)");
-  assert.equal(w.dash("D47"), "Harbor Dental");
-  assert.equal(w.dash("J47"), "Not on calendar");
+  assert.equal(w.dash("B64"), "Mon, Dec 28 (no time set)");
+  assert.equal(w.dash("D64"), "Harbor Dental");
+  assert.equal(w.dash("J64"), "Not on calendar");
   assert.equal(format(), "mmm d, yyyy");
   w.edit("Deal Flow", harbor()._row, "Presentation Time", "2:30 PM");
-  assert.equal(w.dash("B47").getHours(), 14);
+  assert.equal(w.dash("B64").getHours(), 14);
 
   w.putEvent({ id: "p9", status: "confirmed", summary: "Presentation", start: { dateTime: "2026-12-28T15:00:00-05:00" }, end: { dateTime: "2026-12-28T16:00:00-05:00" }, attendees: guest("sam@harbordental.example") });
   w.sync();
-  assert.equal(w.dash("J47"), "Scheduled");
-  assert.equal(w.dash("B48"), "", "the calendar event replaces the typed date");
+  assert.equal(w.dash("J64"), "Scheduled");
+  assert.equal(w.dash("B65"), "", "the calendar event replaces the typed date");
   assert.equal(format(), "mmm d, yyyy h:mm am/pm");
 });
 
@@ -248,7 +248,7 @@ test("calendar: canceled, unrelated, uncertain, expired bookmark and outage", ()
   assert.equal(harbor()["Next Action"], "Reschedule the canceled presentation");
   assert.notEqual(harbor()["Current Stage"], "Lost");
   assert.equal(harbor()["Next Meeting"], "");
-  assert.equal(w.dash("B47"), "No meetings in the next 7 days.");
+  assert.equal(w.dash("B64"), "No meetings in the next 7 days.");
 
   w.edit("Deal Flow", harbor()._row, "Current Stage", "Presentation Completed");
   assert.equal(harbor()["Next Action"], "Follow up and prepare the proposal", "the reschedule reminder clears once they move on");
@@ -393,7 +393,7 @@ test("outreach follows the questionnaire, and Do Not Contact is respected", () =
   const row = w.one("outreach", () => true);
   assert.equal(row.Status, "Questionnaire Completed");
   assert.equal(row["Customer ID"], w.one("leads", (l) => l["Business Name"] === "Elm Bakery Inc")["Customer ID"]);
-  assert.equal(w.dash("B99"), 1);
+  assert.equal(w.dash("B116"), 1);
   assert.ok(w.tasks("Joe").some((t) => t.business === "Elm Bakery Inc"));
   w.edit("Outreach", row._row, "Status", "Do Not Contact");
   assert.ok(!w.tasks("Joe").some((t) => /Elm/.test(t.business)));

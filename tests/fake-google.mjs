@@ -12,7 +12,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 // Formatting calls that don't affect data return the same object, like Google's do.
 const chain = (target) => new Proxy(target, { get: (t, p, self) => (p in t ? t[p] : typeof p === "symbol" ? undefined : () => self) });
 
-export function createWorld() {
+export function createWorld({ src = new URL("../src/", import.meta.url), name = "Metivus CRM" } = {}) {
   const hf = HyperFormula.buildEmpty({ licenseKey: "gpl-v3", nullDate: { year: 1899, month: 12, day: 30 } });
   const sheets = [];
   const store = new Map();
@@ -44,6 +44,14 @@ export function createWorld() {
       }
       return this.cells[r - 1]?.[c - 1] ?? "";
     }
+    // Moves everything below a row down, and points formulas at the new places, as Sheets does.
+    shift(at, n) {
+      const all = [];
+      for (let r = 1; r <= this.maxRows - n; r++) for (let c = 1; c <= this.maxCols; c++) { const v = this.formulas.get(`${r},${c}`) ?? this.cells[r - 1]?.[c - 1]; if (v !== undefined && v !== "") all.push([r, c, v]); }
+      all.forEach(([r, c]) => this.put(r, c, ""));
+      const move = (f) => f.replace(/(?<![!$A-Z:'])([A-Z]{1,2})(\d+)(?![\d(])/g, (m, a, b) => (Number(b) > at ? a + (Number(b) + n) : m));
+      all.forEach(([r, c, v]) => this.put(r > at ? r + n : r, c, typeof v === "string" && v.startsWith("=") ? move(v) : typeof v === "string" && /^[=+@-]/.test(v) ? `'${v}` : v));
+    }
     facade() {
       const s = this;
       return (s.api ??= chain({
@@ -52,12 +60,12 @@ export function createWorld() {
         getLastRow: () => { for (let r = s.cells.length; r > 0; r--) if (s.cells[r - 1].some((v) => v !== "" && v !== undefined) || [...s.formulas.keys()].some((k) => k.startsWith(`${r},`))) return r; return 0; },
         getLastColumn: () => Math.max(0, ...s.cells.map((r) => r.length), ...[...s.formulas.keys()].map((k) => Number(k.split(",")[1]))),
         getMaxRows: () => s.maxRows, getMaxColumns: () => s.maxCols,
-        insertRowsAfter: (_, n) => { s.maxRows += n; }, insertColumnsAfter: (_, n) => { s.maxCols += n; }, deleteColumns: (_, n) => { s.maxCols -= n; }, deleteRows: (_, n) => { s.maxRows -= n; },
+        insertRowsAfter: (at, n) => { s.maxRows += n; if (at < s.cells.length) s.shift(at, n); }, insertColumnsAfter: (_, n) => { s.maxCols += n; }, deleteColumns: (_, n) => { s.maxCols -= n; }, deleteRows: (_, n) => { s.maxRows -= n; },
         getRange: (...a) => range(s, ...a), getCharts: () => s.charts, insertChart: (c) => s.charts.push(c), removeChart: (c) => { s.charts = s.charts.filter((x) => x !== c); },
         newChart: () => { const b = chain({ build: () => ({ type: "chart" }) }); return b; },
         hideSheet() { s.hidden = true; return this; }, showSheet() { s.hidden = false; return this; }, isSheetHidden: () => s.hidden,
         protect: () => { world.protectedCount++; return chain({}); }, getFilter: () => s.filter ?? null, clear: () => { s.cells = []; },
-        getColumnGroup: () => ({ collapse() { s.collapsed = true; } }), getActiveRange: () => null,
+        getRowGroupDepth: () => 0, getColumnGroupDepth: () => 0, getProtections: () => [], getConditionalFormatRules: () => [], setConditionalFormatRules: () => {}, getColumnGroup: () => ({ collapse() { s.collapsed = true; } }), getActiveRange: () => null,
       }));
     }
   }
@@ -97,7 +105,7 @@ export function createWorld() {
   const ss = chain({
     getSheetByName: (n) => sheets.find((s) => s.name === n)?.facade() ?? null, getSheets: () => sheets.map((s) => s.facade()),
     insertSheet(n, i) { const s = new Sheet(n); sheets.splice(i ?? sheets.length, 0, s); return s.facade(); },
-    getSpreadsheetTimeZone: () => "America/New_York", toast: (m) => world.toasts.push(m),
+    getName: () => name, getSpreadsheetTimeZone: () => "America/New_York", toast: (m) => world.toasts.push(m),
     setActiveSheet(s) { world.active = s.raw; return s; }, getActiveSheet: () => world.active.facade(),
     moveActiveSheet(pos) { const i = sheets.indexOf(world.active); sheets.splice(i, 1); sheets.splice(pos - 1, 0, world.active); },
     getRange(a1) { const n = /^'(.+)'!/.exec(a1)[1]; if (!sheets.some((x) => x.name === n)) throw new Error(`No tab called ${n}`); return chain({}); },
@@ -136,22 +144,22 @@ export function createWorld() {
     get: (_id, id) => structuredClone(events.get(id)),
   } };
 
-  const ui = { alert: (...a) => { world.alerts.push(a.join("\n")); return "OK"; }, ButtonSet: {}, Button: { OK: "OK" } };
+  const ui = { alert: (...a) => { world.alerts.push(a.filter((x) => typeof x === "string").join("\n")); return world.answer ?? "OK"; }, showModalDialog: (html) => { world.dialog = html; }, ButtonSet: {}, Button: { OK: "OK" } };
   ui.createMenu = () => { const m = { addItem: (label, fn) => { (world.menu ??= []).push(fn); return m; }, addSeparator: () => m, addSubMenu: () => m, addToUi: () => m }; return m; };
   const sandbox = {
     Date, JSON, Math, console, structuredClone, Object, Array, Error, String, Number,
     SpreadsheetApp: { getActiveSpreadsheet: () => ss, flush() {}, getUi: () => ui, newConditionalFormatRule: () => chain({}), newDataValidation: newRule, newFilterCriteria: () => chain({}),
-      BorderStyle: {}, WrapStrategy: {}, GroupControlTogglePosition: {} },
+      ProtectionType: {}, BorderStyle: {}, WrapStrategy: {}, GroupControlTogglePosition: {} },
     Charts: { ChartType: {} }, Calendar,
     PropertiesService: { getDocumentProperties: () => properties },
     LockService: { getDocumentLock: () => ({ tryLock: () => !world.locked, releaseLock() {} }) },
     CacheService: { getDocumentCache: () => ({ get: (k) => cache.get(k) ?? null, put: (k, v) => cache.set(k, v) }) },
     Session: { getActiveUser: () => ({ getEmail: () => "tester@example.com" }), getEffectiveUser: () => ({ getEmail: () => "tester@example.com" }) },
-    Utilities: { getUuid: randomUUID, formatDate }, HtmlService: {}, UrlFetchApp: {}, ScriptApp: { getProjectTriggers: () => [] },
+    Utilities: { getUuid: randomUUID, formatDate }, HtmlService: { createHtmlOutput: (h) => chain({ html: h, setWidth() { return this; }, setHeight() { return this; } }) }, UrlFetchApp: {}, ScriptApp: { getProjectTriggers: () => [] },
   };
   vm.createContext(sandbox);
-  const src = new URL("../src/", import.meta.url);
-  for (const f of readdirSync(src).filter((x) => x.endsWith(".js")).sort()) vm.runInContext(readFileSync(new URL(f, src), "utf8"), sandbox, { filename: f });
+  world.load = (dir) => { for (const f of readdirSync(dir).filter((x) => x.endsWith(".js")).sort()) vm.runInContext(readFileSync(new URL(f, dir), "utf8"), sandbox, { filename: f }); };
+  world.load(src);
   world.crm = sandbox;
   world.ss = ss;
 
