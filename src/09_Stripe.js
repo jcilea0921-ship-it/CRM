@@ -1,6 +1,6 @@
-// Stripe. The website's backend checks each message really came from Stripe and writes the latest
-// version of every invoice, payment and subscription to the hidden "Stripe Feed" tab. This file
-// turns those into invoices, payments, clients and monthly plans. No Stripe key is stored here.
+// Stripe. 10_StripeRead.js writes the latest version of every invoice, payment and subscription to
+// the hidden "Stripe Feed" tab. This file turns those into invoices, payments, clients and monthly
+// plans. It never contacts Stripe itself.
 //
 // Each record is applied as a whole, as it is in Stripe now. Applying it again changes nothing.
 
@@ -520,7 +520,8 @@ function writeImportReport(preview) {
 
 // ---------- The Stripe menu ----------
 
-function askBackend(what) {
+// Leaves a note for the next read. If this run can't finish it, the 5-minute update does.
+function askStripe(what) {
   var id = Utilities.getUuid();
   withLock(function () { CACHE = {}; update('stripe', 'request', { Snapshot: JSON.stringify({ id: id, what: what }) }); });
   return id;
@@ -528,23 +529,24 @@ function askBackend(what) {
 function stripeConnected() {
   var s = stripeStatus();
   if (s.at) return s;
-  SpreadsheetApp.getUi().alert('Stripe', 'Stripe isn’t connected yet. The setup steps are in docs/stripe-setup.md in the CRM’s GitHub repository.', SpreadsheetApp.getUi().ButtonSet.OK);
+  SpreadsheetApp.getUi().alert('Stripe', 'Stripe isn’t connected yet. Choose Metivus > Stripe > Connect Stripe.', SpreadsheetApp.getUi().ButtonSet.OK);
   return null;
 }
 
 function stripeSyncNow() {
   if (!stripeConnected()) return;
-  askBackend('sync');
-  CACHE = {}; syncStripe(); refreshDashboard();
-  book().toast('Everything received so far is in. Anything newer from Stripe appears within about 5 minutes.', 'Stripe', 8);
+  updateFromStripe();
+  var h = stripeHealth();
+  book().toast(h.ok ? 'Everything in Stripe is in the CRM.' : 'Stripe needs a look: ' + h.text + '.', 'Stripe', 8);
 }
 function stripeReconcile() {
   if (!stripeConnected()) return;
-  askBackend('reconcile');
-  CACHE = {}; syncStripe();
+  var id = askStripe('reconcile');
+  updateFromStripe();
+  var finished = stripeStatus().done === id;
   var a = withLock(function () { CACHE = {}; return auditStripe(true); });
   refreshDashboard();
-  showAudit('Reconcile Payments', a, '\n\nStripe is also being checked again from scratch. Anything it finds appears within about 5 minutes.');
+  showAudit('Reconcile Payments', a, finished ? '\n\nEvery invoice was just checked against Stripe.' : '\n\nStripe is still being checked from scratch. Anything it finds appears within about 5 minutes.');
 }
 function stripeAudit() { if (stripeConnected()) { CACHE = {}; showAudit('Financial audit', auditStripe(false), ''); } }
 function showAudit(title, a, more) {
@@ -555,7 +557,7 @@ function showAudit(title, a, more) {
 function stripeHealth() {
   var s = stripeStatus(), ago = s.at ? Date.now() / 1000 - s.at : 0;
   if (!s.at) return { ok: false, text: 'not connected yet' };
-  if (ago > 1800) return { ok: false, text: 'no news from the Stripe server since ' + Utilities.formatDate(fromUnix(s.at), book().getSpreadsheetTimeZone(), 'MMM d, h:mm a') };
+  if (ago > 1800) return { ok: false, text: 'no update since ' + Utilities.formatDate(fromUnix(s.at), book().getSpreadsheetTimeZone(), 'MMM d, h:mm a') };
   if (s.error) return { ok: false, text: s.error };
   if (s.stuck) return { ok: false, text: s.stuck + ' update' + (s.stuck === 1 ? ' is' : 's are') + ' stuck' };
   return { ok: true, text: 'connected' };
@@ -566,7 +568,7 @@ function checkStripe() {
   function open(test) { return rows('review').filter(function (r) { return r.Done !== true && test.test(r['Review ID']); }).length; }
   var lines = [(h.ok ? '✓ ' : '✗ ') + 'Stripe: ' + h.text];
   if (s.at) lines.push('Account: ' + (s.name || 'unknown') + ' (' + s.account + ')' + (s.confirmed ? '' : ', confirmed by the name on its invoices'), 'Mode: ' + (s.mode === 'live' ? 'live, real money' : 'test'),
-    '', 'Last message from Stripe: ' + when(s.last_event), 'Last sync: ' + when(s.at), 'Last check for missed updates: ' + when(s.recent), 'Last full reconciliation: ' + when(s.full),
+    '', 'Last change in Stripe: ' + when(s.last_event), 'Last sync: ' + when(s.at), 'Last full reconciliation: ' + when(s.full),
     '', 'Updates waiting: ' + (s.waiting + all.filter(function (r) { return Number(r.Version) > Number(r.Applied || 0) && !/^Waiting|^Needs/.test(r.Result); }).length), 'Older records waiting to import: ' + all.filter(function (r) { return /^Waiting/.test(r.Result); }).length,
     'Invoices not matched: ' + open(/^stripe-(customer|same|project)\|/), 'Differences to look at: ' + open(/^stripe-(differs|over|shared|amount)\|/));
   SpreadsheetApp.getUi().alert('Stripe connection', lines.join('\n'), SpreadsheetApp.getUi().ButtonSet.OK);
@@ -576,8 +578,11 @@ function importStripeHistory() {
   var ui = SpreadsheetApp.getUi(), P = props(), s = stripeConnected();
   if (!s) return;
   if (P.getProperty('stripeImport') === 'yes') { CACHE = {}; syncStripe(); refreshDashboard(); ui.alert('Stripe history', 'Your history is already imported. Anything new comes in by itself.', ui.ButtonSet.OK); return; }
-  if (!P.getProperty('stripeAsked')) P.setProperty('stripeAsked', askBackend('history'));
-  if (s.done !== P.getProperty('stripeAsked')) { ui.alert('Collecting your Stripe history', 'Nothing has been changed. In about 5 minutes, choose Import Stripe History again to see exactly what would be added.', ui.ButtonSet.OK); return; }
+  // Ask again if another request has taken this one's place.
+  var asked = P.getProperty('stripeAsked');
+  if (!asked || (s.done !== asked && parsed(find('stripe', 'request').Snapshot).id !== asked)) P.setProperty('stripeAsked', askStripe('history'));
+  if (s.done !== P.getProperty('stripeAsked')) { updateFromStripe(); s = stripeStatus(); }
+  if (s.done !== P.getProperty('stripeAsked')) { ui.alert('Collecting your Stripe history', 'Nothing has been changed. In about 5 minutes, choose Import Stripe History again to see exactly what would be added.' + (s.waiting ? '\n\n' + s.waiting + (s.waiting === 1 ? ' record' : ' records') + ' couldn’t be read yet and will be tried again.' : ''), ui.ButtonSet.OK); return; }
   CACHE = {}; syncStripe(); CACHE = {};
   var p = previewImport(), now = rows('payments').reduce(function (n, x) { return n + Number(x['Net Amount'] || 0); }, 0);
   writeImportReport(p);

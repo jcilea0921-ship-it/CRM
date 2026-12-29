@@ -135,7 +135,7 @@ function colorTab(key) {
 var LAYOUT = 'stripe-1';
 function isUpgraded() { return props().getProperty('layout') === LAYOUT; }
 
-// Rows 2 and 3 are fixed: the backend reports its health in one and reads requests from the other.
+// Rows 2 and 3 are fixed: the Stripe reader reports its health in one and finds requests in the other.
 function startFeed() {
   if (!find('stripe', 'status')) appendAll('stripe', [{ Key: 'status' }, { Key: 'request' }]);
 }
