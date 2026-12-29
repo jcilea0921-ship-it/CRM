@@ -31,6 +31,8 @@ function buildCrm() {
   // Every tab first: dropdowns on one tab read their choices from another.
   Object.keys(SCHEMA).forEach(function (k) { ss.insertSheet(SCHEMA[k].tab, ss.getSheets().length); });
   Object.keys(SCHEMA).forEach(buildTab);
+  startFeed();
+  props().setProperty('layout', LAYOUT);
   carryOver(before);
   syncLeads();
   carryStages(before);
@@ -86,25 +88,12 @@ function buildTab(key) {
   sheet.setHiddenGridlines(true).setTabColor(schema.hidden ? '#c9c8c2' : BRAND.indigo);
   sheet.setRowHeight(1, 40); sheet.setRowHeights(2, MAX_ROWS - 1, 32);
 
-  var toned = [], tones = [], firstDetail = 0;
+  var firstDetail = 0;
   cols.forEach(function (c, i) {
-    var range = sheet.getRange(2, i + 1, MAX_ROWS - 1, 1), rule = null;
-    sheet.setColumnWidth(i + 1, c.w || 140);
-    if (c.t === 'date') { range.setNumberFormat('mmm d, yyyy').setHorizontalAlignment('left'); if (!schema.locked && !c.f) rule = SpreadsheetApp.newDataValidation().requireDate().setAllowInvalid(false).setHelpText('Pick a date.'); }
-    else if (c.t === 'datetime') range.setNumberFormat('mmm d, yyyy h:mm am/pm').setHorizontalAlignment('left');
-    else if (c.t === 'money') { range.setNumberFormat('$#,##0.00').setHorizontalAlignment('right'); sheet.getRange(1, i + 1).setHorizontalAlignment('right'); if (!schema.locked && !c.f) rule = SpreadsheetApp.newDataValidation().requireNumberGreaterThanOrEqualTo(0).setAllowInvalid(false).setHelpText('Type an amount, like 2500.'); }
-    else if (c.t === 'number') range.setNumberFormat('0');
-    else if (c.t === 'check') { rule = SpreadsheetApp.newDataValidation().requireCheckbox(); range.setHorizontalAlignment('center'); }
-    else if (!c.t && !c.f && !c.list) range.setNumberFormat('@');        // Plain text stays as typed: phone numbers, "2–10", times.
-    if (c.list) rule = SpreadsheetApp.newDataValidation().requireValueInList(c.list, true).setAllowInvalid(false).setHelpText('Choose from the list.');
-    if (c.range) { var ref = c.range.split('.'); rule = SpreadsheetApp.newDataValidation().requireValueInRange(ss.getRange("'" + SCHEMA[ref[0]].tab + "'!A2:A100"), true).setAllowInvalid(true); }
-    if (rule) range.setDataValidation(rule.build());
-    if (c.note) sheet.getRange(1, i + 1).setNote(c.note);
-    if (c.tones) { toned.push([range]); tones.push(c.tones); }
     if (c.detail && !firstDetail) firstDetail = i + 1;
-    if ((c.f || c.auto) && !schema.locked) range.protect().setDescription(c.h + ' fills itself in').setWarningOnly(true);
+    styleColumn(sheet, key, i);
   });
-  chipRules(sheet, toned, tones);
+  colorTab(key);
   if (firstDetail) {
     sheet.getRange(1, firstDetail, 1, n - firstDetail + 1).shiftColumnGroupDepth(1);
     sheet.setColumnGroupControlPosition(SpreadsheetApp.GroupControlTogglePosition.BEFORE);
@@ -112,6 +101,97 @@ function buildTab(key) {
   }
   if (!schema.hidden) sheet.getRange(1, 1, MAX_ROWS, n).createFilter();   // Sort and filter buttons.
   if (schema.locked) sheet.protect().setDescription('Kept by the CRM').setWarningOnly(true);
+}
+
+function styleColumn(sheet, key, i) {
+  var schema = SCHEMA[key], ss = book(), c = schema.cols[i], range = sheet.getRange(2, i + 1, MAX_ROWS - 1, 1), rule = null;
+  sheet.setColumnWidth(i + 1, c.w || 140);
+  if (c.t === 'date') { range.setNumberFormat('mmm d, yyyy').setHorizontalAlignment('left'); if (!schema.locked && !c.f) rule = SpreadsheetApp.newDataValidation().requireDate().setAllowInvalid(false).setHelpText('Pick a date.'); }
+  else if (c.t === 'datetime') range.setNumberFormat('mmm d, yyyy h:mm am/pm').setHorizontalAlignment('left');
+  else if (c.t === 'money') { range.setNumberFormat('$#,##0.00').setHorizontalAlignment('right'); sheet.getRange(1, i + 1).setHorizontalAlignment('right'); if (!schema.locked && !c.f) rule = SpreadsheetApp.newDataValidation().requireNumberGreaterThanOrEqualTo(0).setAllowInvalid(false).setHelpText('Type an amount, like 2500.'); }
+  else if (c.t === 'number') range.setNumberFormat('0');
+  else if (c.t === 'check') { rule = SpreadsheetApp.newDataValidation().requireCheckbox(); range.setHorizontalAlignment('center'); }
+  else if (!c.t && !c.f && !c.list) range.setNumberFormat('@');        // Plain text stays as typed: phone numbers, "2–10", times.
+  if (c.list) rule = SpreadsheetApp.newDataValidation().requireValueInList(c.list, true).setAllowInvalid(false).setHelpText('Choose from the list.');
+  if (c.range) { var ref = c.range.split('.'); rule = SpreadsheetApp.newDataValidation().requireValueInRange(ss.getRange("'" + SCHEMA[ref[0]].tab + "'!A2:A100"), true).setAllowInvalid(true); }
+  if (rule) range.setDataValidation(rule.build());
+  if (c.note) sheet.getRange(1, i + 1).setNote(c.note);
+  if ((c.f || c.auto) && !schema.locked) range.protect().setDescription(c.h + ' fills itself in').setWarningOnly(true);
+}
+
+function colorTab(key) {
+  var sheet = sheetFor(key), toned = [], tones = [];
+  SCHEMA[key].cols.forEach(function (c, i) { if (c.tones) { toned.push([sheet.getRange(2, i + 1, MAX_ROWS - 1, 1)]); tones.push(c.tones); } });
+  chipRules(sheet, toned, tones);
+  if (key !== 'invoices') return;
+  // The parts of an invoice that Stripe fills in are lightly tinted.
+  var id = columnLetter(colIndex(key, 'Stripe Invoice ID')), ranges = STRIPE_OWNS.map(function (h) { return sheet.getRange(2, colIndex(key, h), MAX_ROWS - 1, 1); });
+  sheet.setConditionalFormatRules(sheet.getConditionalFormatRules().concat(SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=$' + id + '2<>""').setBackground('#f3f3fa').setRanges(ranges).build()));
+  sheet.getRange(1, 1).setNote('Tinted cells are filled in by Stripe. To change them, change the invoice in Stripe.');
+}
+
+// ---------- Upgrading a CRM that is already in use ----------
+
+var LAYOUT = 'stripe-1';
+function isUpgraded() { return props().getProperty('layout') === LAYOUT; }
+
+// Rows 2 and 3 are fixed: the backend reports its health in one and reads requests from the other.
+function startFeed() {
+  if (!find('stripe', 'status')) appendAll('stripe', [{ Key: 'status' }, { Key: 'request' }]);
+}
+
+// Only adds: columns at the end of four tabs, the Stripe Feed tab, and a Dashboard section.
+// Every existing cell stays where it is. Safe to run again if it was interrupted.
+function upgradeCrm() {
+  if (isUpgraded()) return;
+  var ss = book(), tabs = ['services', 'invoices', 'payments', 'customers'];
+  // Check everything before changing anything.
+  tabs.forEach(function (key) {
+    var sheet = sheetFor(key), cols = SCHEMA[key].cols, old = cols.filter(function (c) { return !c.added; }).length, have = sheet.getMaxColumns();
+    var heads = sheet.getRange(1, 1, 1, Math.min(have, cols.length)).getValues()[0];
+    if (have < old || have > cols.length || heads.some(function (h, i) { return i < old ? h !== cols[i].h : h !== '' && h !== cols[i].h; })) throw new Error('The columns on ' + SCHEMA[key].tab + ' were moved or renamed, so the update stopped. Nothing was changed.');
+  });
+  tabs.forEach(function (key) {
+    var sheet = sheetFor(key), n = SCHEMA[key].cols.length;
+    if (sheet.getMaxColumns() < n) sheet.insertColumnsAfter(sheet.getMaxColumns(), n - sheet.getMaxColumns());
+  });
+  if (!ss.getSheetByName(SCHEMA.stripe.tab)) { ss.insertSheet(SCHEMA.stripe.tab, ss.getSheets().length); buildTab('stripe'); ss.getSheetByName(SCHEMA.stripe.tab).hideSheet(); }
+  startFeed();
+  CACHE = {};
+  tabs.forEach(function (key) {
+    var schema = SCHEMA[key], sheet = sheetFor(key), cols = schema.cols, n = cols.length, height = sheet.getMaxRows();
+    cols.forEach(function (c, i) {
+      if (c.added) {
+        var head = sheet.getRange(1, i + 1);
+        if (head.getValue() !== c.h) head.setValue(c.h);
+        head.setBackground(BRAND.sky).setFontColor(BRAND.dusk).setFontFamily(BRAND.body).setFontWeight('bold').setFontSize(10).setVerticalAlignment('middle').setWrap(true);
+        styleColumn(sheet, key, i);
+        if (c.detail && !sheet.getColumnGroupDepth(i + 1)) sheet.getRange(1, i + 1, 1, 1).shiftColumnGroupDepth(1);
+      } else if (c.h === 'Invoice Status') {                  // The list of choices grew.
+        sheet.getRange(2, i + 1, height - 1, 1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(c.list, true).setAllowInvalid(false).setHelpText('Choose from the list.').build());
+      }
+    });
+    // Sorting must move whole rows, so the filter has to reach the new columns too.
+    var filter = sheet.getFilter();
+    if (filter && filter.getRange().getLastColumn() < n) {
+      var kept = [];
+      for (var i = 1; i <= filter.getRange().getLastColumn(); i++) kept.push(filter.getColumnFilterCriteria(i));
+      filter.remove();
+      filter = sheet.getRange(1, 1, height, n).createFilter();
+      kept.forEach(function (rule, i) { if (rule) filter.setColumnFilterCriteria(i + 1, rule); });
+    }
+  });
+  ['services', 'invoices', 'payments', 'deals', 'expenses'].forEach(colorTab);
+  ['invoices', 'services', 'deals'].forEach(function (key) {
+    var list = rows(key), sheet = sheetFor(key);
+    if (list.length) SCHEMA[key].cols.forEach(function (c, i) { if (c.f) list.forEach(function (r) { sheet.getRange(r._row, i + 1).setFormula(expand(c.f, key, r._row)); }); });
+  });
+  var dash = ss.getSheetByName(DASH_TAB);
+  if (dash.getRange(D.tasks - D_ADDED, 2).getValue() === 'What needs to get done') dash.insertRowsAfter(16, D_ADDED);
+  buildDashboard();
+  SpreadsheetApp.flush();
+  CACHE = {};
+  props().setProperty('layout', LAYOUT);
 }
 
 // ---------- Moving the existing records ----------
