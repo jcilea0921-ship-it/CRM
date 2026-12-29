@@ -51,4 +51,4 @@ The sheet's earlier Apps Script must not run beside the new CRM, because it writ
 
 ## Testing in Google Sheets
 
-`tests/in-sheets.gs` runs the main journey inside a real spreadsheet. Make a copy whose name starts with TEST, install and set up the CRM there, paste the file into its script, and run `testInSheets`.
+`tests/in-sheets.gs` runs the main journey inside a real spreadsheet. Make a copy whose name starts with TEST, install and set up the CRM there, paste the file into its script, and run `testInSheets`. `tests/stripe-in-sheets.gs` does the same for the update and Stripe: run `testStripeInSheets`.
