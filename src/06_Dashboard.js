@@ -1,7 +1,9 @@
 // The Dashboard. Numbers are live formulas. The to-do lists and meetings are rewritten after
 // every edit and every five minutes.
 
-var D = { today: 5, money: 10, tasks: 17, joe: 18, jake: 31, meetings: 45, business: 56, charts: 63, rates: 97, rows: 104, list: 10, cols: 13 };
+var D = { today: 5, money: 10, attention: 23, watch: 8, tasks: 34, joe: 35, jake: 48, meetings: 62, business: 73, charts: 80, rates: 114, outreach: 121, last: 127, list: 10, cols: 13 };
+var D_ADDED = 17;      // Rows the first release didn't have, all of them after row 16.
+var OUT = D.outreach + 2;   // The row holding the outreach totals.
 
 function cr(ref) { var p = ref.split('.'); return colRef(p[0], p[1]); }
 
@@ -9,16 +11,24 @@ var MONEY_CARDS = [
   ['Collected This Month', function () { return '=SUMIFS(' + cr('payments.Net Amount') + ',' + cr('payments.Date') + ',">"&EOMONTH(TODAY(),-1),' + cr('payments.Date') + ',"<="&EOMONTH(TODAY(),0))'; }, 'payments'],
   ['Collected This Year', function () { return '=SUMIFS(' + cr('payments.Net Amount') + ',' + cr('payments.Date') + ',">="&DATE(YEAR(TODAY()),1,1),' + cr('payments.Date') + ',"<="&DATE(YEAR(TODAY()),12,31))'; }, 'payments'],
   ['Collected All Time', function () { return '=SUM(' + cr('payments.Net Amount') + ')'; }, 'payments'],
-  ['Money Owed to Us', function () { return '=SUMIFS(' + cr('invoices.Remaining Balance') + ',' + cr('invoices.Invoice Status') + ',"Sent")'; }, 'invoices'],
-  ['Overdue', function () { return '=SUMIFS(' + cr('invoices.Remaining Balance') + ',' + cr('invoices.Invoice Status') + ',"Sent",' + cr('invoices.Due Date') + ',"<"&TODAY(),' + cr('invoices.Due Date') + ',">0")'; }, 'invoices'],
+  ['Money Owed to Us', function () { return '=SUM(' + cr('invoices.Owed Now') + ')'; }, 'invoices'],
+  ['Overdue', function () { return '=SUMIFS(' + cr('invoices.Owed Now') + ',' + cr('invoices.Due Date') + ',"<"&TODAY(),' + cr('invoices.Due Date') + ',">0",' + cr('invoices.Payment Problem') + ',"<>Processing")'; }, 'invoices'],
   ['Monthly Recurring', function () { return '=SUM(' + cr('services.Monthly Now') + ')'; }, 'services']];
 var MORE_MONEY = [
   ['Yearly Recurring', function () { return '=L12*12'; }, 'services'],
   ['Total Contracted', function () { return '=SUM(' + cr('services.Total Contract Value') + ')'; }, 'services'],
   ['Might Earn (Open Deals)', function () { return '=SUMIFS(' + cr('deals.One-Time Value') + ',' + cr('deals.Open') + ',1)'; }, 'deals'],
   ['Recorded Expenses', function () { return '=SUM(' + cr('expenses.Amount Paid') + ')'; }, 'expenses'],
-  ['Recorded Net Cash Flow', function () { return '=F12-H15'; }, 'payments'],
-  ['Money We Owe', function () { return '=SUM(' + cr('expenses.Still Owed') + ')'; }, 'expenses']];
+  ['Recorded Net Cash Flow', function () { return '=F12-F18-H15'; }, 'payments'],
+  ['Money We Owe', function () { return '=SUM(' + cr('expenses.Still Owed') + ')'; }, 'expenses'],
+  ['Total Invoiced', function () { return '=' + OWED_STATUS.concat('Uncollectible').map(function (s) { return 'SUMIFS(' + cr('invoices.Invoice Amount') + ',' + cr('invoices.Invoice Status') + ',"' + s + '")'; }).join('+'); }, 'invoices'],
+  ['Total Refunded', function () { return '=SUM(' + cr('invoices.Refunds') + ')'; }, 'invoices'],
+  ['Processing Fees', function () { return '=SUM(' + cr('payments.Processing Fee') + ')'; }, 'payments'],
+  ['Collected After Fees', function () { return '=F12-F18'; }, 'payments'],
+  ['Monthly Payments, Next 30 Days', function () { return '=' + ['Scheduled', 'Needs Invoice'].map(function (s) { return 'SUMIFS(' + cr('invoices.Remaining Balance') + ',' + cr('invoices.Type') + ',"Recurring",' + cr('invoices.Invoice Status') + ',"' + s + '",' + cr('invoices.Due Date') + ',">="&TODAY(),' + cr('invoices.Due Date') + ',"<="&TODAY()+30)'; }).join('+'); }, 'invoices'],
+  ['Contracted, Not Yet Paid', function () { return '=SUM(' + cr('services.Still to Collect') + ')'; }, 'services'],
+  ['Failed Payments', function () { return '=' + count('invoices.Payment Status', '"Payment Failed"'); }, 'invoices', '0'],
+  ['Disputed Payments', function () { return '=' + count('invoices.Payment Status', '"Disputed"'); }, 'invoices', '0']];
 
 function count(ref, rule) { return 'COUNTIFS(' + cr(ref) + ',' + rule + ')'; }
 function followUps(key, status, closed) {
@@ -36,13 +46,13 @@ var BUSINESS_CARDS = [
   ['Projects Completed', function () { return '=' + count('services.Project Status', '"Delivered"') + '+' + count('services.Project Status', '"Completed"') + '+' + count('services.Project Status', '"Ongoing Support"'); }, 'services'],
   ['Invoices to Send', function () { return '=SUM(' + cr('invoices.To Send') + ')'; }, 'invoices'],
   ['Contacted This Week', function () { return '=COUNTIFS(' + cr('outreach.Last Contact') + ',">"&TODAY()-7,' + cr('outreach.Last Contact') + ',"<="&TODAY())'; }, 'outreach'],
-  ['Outreach Reply Rate', function () { return '=IF(B106=0,0,D106/B106)'; }, 'outreach', '0%']];
+  ['Outreach Reply Rate', function () { return '=IF(B' + OUT + '=0,0,D' + OUT + '/B' + OUT + ')'; }, 'outreach', '0%']];
 
 // Conversion rates count each deal once, using the furthest step it ever reached.
 function reached(step) { return 'COUNTIFS(' + cr('deals.Source') + ',"Website",' + cr('deals.Furthest Step') + ',">=' + step + '")'; }
 function share(top, bottom) { return '=IF(' + bottom + '=0,0,' + top + '/' + bottom + ')'; }
 var RATE_CARDS = [
-  ['Outreach to Questionnaire', function () { return '=IF(B106=0,0,F106/B106)'; }],
+  ['Outreach to Questionnaire', function () { return '=IF(B' + OUT + '=0,0,F' + OUT + '/B' + OUT + ')'; }],
   ['Questionnaire to Meeting', function () { return share(reached(STAGE.MEETING), reached(1)); }],
   ['Meeting to Presentation', function () { return share(reached(STAGE.PRESENTATION), reached(STAGE.MEETING)); }],
   ['Presentation to Won', function () { return share(reached(STAGE.WON), reached(STAGE.PRESENTATION)); }],
@@ -68,6 +78,7 @@ function heading(sheet, row, text) {
 }
 // Lists share one 12-column grid: each entry is [heading, how many columns it covers].
 var TASK_GRID = [['Business', 3], ['What to do', 5], ['Due', 1], ['Priority', 2], ['', 1]];
+var WATCH_GRID = [['What', 3], ['Business', 2], ['Invoice', 2], ['Amount', 1], ['Due', 1], ['Days late', 1], ['', 1], ['', 1]];
 var MEETING_GRID = [['When', 2], ['Business', 3], ['Type', 2], ['Who', 1], ['Status', 2], ['', 2]];
 function drawGrid(sheet, row, grid, count) {
   var col = 2;
@@ -95,7 +106,7 @@ function writeGrid(sheet, row, grid, count, lines, empty, dateColumn, format) {
 function buildDashboard() {
   var ss = book(), sheet = ss.getSheetByName(DASH_TAB) || ss.insertSheet(DASH_TAB, 1);
   if (sheet.getMaxColumns() > D.cols + 1) sheet.deleteColumns(D.cols + 2, sheet.getMaxColumns() - D.cols - 1);
-  if (sheet.getMaxRows() > 110) sheet.deleteRows(111, sheet.getMaxRows() - 110);
+  if (sheet.getMaxRows() > D.last) sheet.deleteRows(D.last + 1, sheet.getMaxRows() - D.last);
   sheet.setHiddenGridlines(true).setTabColor(BRAND.sun);
   sheet.getRange(1, 1, sheet.getMaxRows(), sheet.getMaxColumns()).setBackground(BRAND.paper).setFontFamily(BRAND.body).setFontSize(10).setFontColor(BRAND.ink).setVerticalAlignment('middle');
   sheet.setColumnWidth(1, 24); sheet.setColumnWidths(2, 12, 92); sheet.setColumnWidth(D.cols + 1, 24);
@@ -117,8 +128,11 @@ function buildDashboard() {
   heading(sheet, D.money, 'Money');
   drawCards(sheet, 11, MONEY_CARDS, '$#,##0');
   drawCards(sheet, 14, MORE_MONEY, '$#,##0');
-  sheet.setRowHeight(12, 44); sheet.setRowHeight(15, 44);
+  [12, 15, 18, 21].forEach(function (r) { sheet.setRowHeight(r, 44); });
   sheet.setRowHeight(13, 8);
+
+  heading(sheet, D.attention, 'Money that needs attention');
+  drawGrid(sheet, D.attention + 1, WATCH_GRID, D.watch);
 
   heading(sheet, D.tasks, 'What needs to get done');
   [['Joe', D.joe], ['Jake', D.jake]].forEach(function (p) {
@@ -136,21 +150,22 @@ function buildDashboard() {
   sheet.getRange(D.rates + 4, 2).setValue('Each deal is counted once, by the furthest step it reached.').setFontColor(BRAND.muted);
 
   // Outreach totals used by the cards above.
-  heading(sheet, 104, 'Outreach totals');
+  heading(sheet, D.outreach, 'Outreach totals');
   var sent = 'COUNTIFS(' + cr('outreach.Date Reached Out') + ',">0")';
   [['Businesses contacted', '=' + sent], ['Replies', '=' + ['Responded', 'Questionnaire Sent', 'Questionnaire Completed', 'Meeting Booked', 'Not Interested'].map(function (s) { return 'COUNTIFS(' + cr('outreach.Status') + ',"' + s + '",' + cr('outreach.Date Reached Out') + ',">0")'; }).join('+')],
     ['Questionnaires', '=COUNTIFS(' + cr('outreach.Status') + ',"Questionnaire Completed",' + cr('outreach.Date Reached Out') + ',">0")+COUNTIFS(' + cr('outreach.Status') + ',"Meeting Booked",' + cr('outreach.Date Reached Out') + ',">0")'],
     ['Meetings', '=COUNTIFS(' + cr('outreach.Status') + ',"Meeting Booked")']].forEach(function (c, i) {
-    sheet.getRange(105, 2 + i * 2, 1, 2).merge().setValue(c[0]).setFontColor(BRAND.muted);
-    sheet.getRange(106, 2 + i * 2, 1, 2).merge().setFormula(c[1]).setNumberFormat('0').setHorizontalAlignment('left').setFontSize(14);
+    sheet.getRange(OUT - 1, 2 + i * 2, 1, 2).merge().setValue(c[0]).setFontColor(BRAND.muted);
+    sheet.getRange(OUT, 2 + i * 2, 1, 2).merge().setFormula(c[1]).setNumberFormat('0').setHorizontalAlignment('left').setFontSize(14);
   });
-  sheet.getRange(108, 2, 1, 12).merge().setFontColor(BRAND.muted);
+  sheet.getRange(OUT + 2, 2, 1, 12).merge().setFontColor(BRAND.muted);
 
   chipRules(sheet, [[sheet.getRange(D.joe + 2, 11, D.list, 1), sheet.getRange(D.jake + 2, 11, D.list, 1)]], [[['Overdue', 'red'], ['Today', 'orange'], ['High', 'yellow']]]);
-  sheet.getRange(14, 1, 3, 1).shiftRowGroupDepth(1);
+  // The extra money cards fold away under the main ones.
+  for (var r = 14; r <= D.attention; r++) { var off = (r < D.attention ? 1 : 0) - sheet.getRowGroupDepth(r); if (off) sheet.getRange(r, 1, 1, 1).shiftRowGroupDepth(off); }
   sheet.collapseAllRowGroups();
   buildCharts(sheet);
-  sheet.protect().setDescription('The Dashboard fills itself in').setWarningOnly(true);
+  if (!sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).length) sheet.protect().setDescription('The Dashboard fills itself in').setWarningOnly(true);
 }
 
 function buildCharts(sheet) {
@@ -213,6 +228,12 @@ function refreshDashboard() {
     writeGrid(sheet, p[1] + 1, TASK_GRID, D.list, mine.slice(0, D.list).map(function (t) { return [safe(t.business), safe(t.action), t.due || 'No date', t.priority, link(t.tab, t.id)]; }), 'All caught up.', 10, 'mmm d');
     sheet.getRange(p[1], 5).setValue(mine.length > D.list ? 'Showing the first ' + D.list + ' of ' + mine.length : '').setFontColor(BRAND.muted);
   });
+  var watch = moneyAttention(db, rows('review'), day);
+  writeGrid(sheet, D.attention + 1, WATCH_GRID, D.watch, watch.slice(0, D.watch).map(function (w) {
+    var line = db[w.tab] ? link(w.tab, w.id) : '=HYPERLINK("' + linkTo('review') + '","Open")';
+    return [safe(w.what), safe(w.business), safe(w.number), w.amount ? money(w.amount) : '', w.due || '', w.late, line, w.stripe && /^\w+$/.test(w.stripe) ? '=HYPERLINK("' + stripeLink(w.stripe) + '","Stripe")' : ''];
+  }), 'Nothing right now.', 10, 'mmm d');
+  sheet.getRange(D.attention, 6).setValue(watch.length > D.watch ? 'Showing the first ' + D.watch + ' of ' + watch.length : '').setFontColor(BRAND.muted);
   // Next Meeting shows a time only when there is one.
   if (db.deals.length) {
     var lastDeal = db.deals[db.deals.length - 1]._row, formats = [];
@@ -230,13 +251,13 @@ function refreshDashboard() {
   var meet = planned.filter(function (m) { return +dayOf(m.Start) === +day; }).length;
   var follow = tasks.filter(function (t) { return ['leads', 'deals', 'outreach'].indexOf(t.tab) >= 0 && t.rank < 2; }).length;
   var close = db.services.filter(function (s) { return dayOf(s['Delivery Deadline']) && dayGap(day, s['Delivery Deadline']) <= 7 && ['Delivered', 'Completed', 'On Hold', 'Ongoing Support'].indexOf(s['Project Status']) < 0; }).length;
-  var owed = db.invoices.reduce(function (sum, i) { return sum + (i['Invoice Status'] === 'Sent' ? Number(i['Remaining Balance']) || 0 : 0); }, 0);
+  var owed = db.invoices.reduce(function (sum, i) { return sum + (Number(i['Owed Now']) || 0); }, 0);
   [many(meet, 'meeting', 'meetings'), many(follow, 'business needs attention', 'businesses need attention'), many(close, 'deadline this week or overdue', 'deadlines this week or overdue'), owed ? money(owed) + ' awaiting payment' : 'Nothing awaiting payment']
     .forEach(function (text, i) { sheet.getRange(7, 2 + i * 3).setValue(text); });
   var hour = now.getHours();
   sheet.getRange(D.today, 2).setValue('Good ' + (hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening') + ', Metivus');
   var review = rows('review').filter(function (r) { return r.Done !== true; }).length;
-  sheet.getRange(108, 2).setValue(review ? review + (review === 1 ? ' item needs' : ' items need') + ' a quick check. Open Metivus > More > Needs Review.' : '');
+  sheet.getRange(OUT + 2, 2).setValue(review ? review + (review === 1 ? ' item needs' : ' items need') + ' a quick check. Open Metivus > More > Needs Review.' : '');
   var synced = props().getProperty('leadsSynced'), cal = props().getProperty('calendarError') ? 'calendar needs attention' : props().getProperty('calendarSynced') ? 'calendar connected' : 'calendar not connected yet';
-  sheet.getRange('H3').setValue((synced ? 'Last synced ' + Utilities.formatDate(new Date(synced), book().getSpreadsheetTimeZone(), 'MMM d, h:mm a') : 'Not synced yet') + ', ' + cal);
+  sheet.getRange('H3').setValue((synced ? 'Last synced ' + Utilities.formatDate(new Date(synced), book().getSpreadsheetTimeZone(), 'MMM d, h:mm a') : 'Not synced yet') + ', ' + cal + (stripeStatus().at ? ', Stripe ' + (stripeHealth().ok ? 'connected' : 'needs attention') : ''));
 }
